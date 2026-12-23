@@ -1,4 +1,5 @@
-// Wire types for debate-api. These mirror the API contract exactly —
+// Wire types for debate-api. These mirror contracts/rest.md and
+// contracts/matchmaking-ws.md exactly —
 // do not rename fields.
 
 export type Stance = 'pro' | 'con';

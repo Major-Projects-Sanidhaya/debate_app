@@ -2,9 +2,8 @@
 
 Runs through the active LLM provider's generic `complete_json` helper, so
 moderation follows LLM_PROVIDER like the rest of the pipeline. On the
-anthropic provider that is claude-haiku-4-5-20251001 (text and vision) —
-`complete_json`'s default model — and on the gemini default it is the
-provider's configured fast model.
+anthropic default that is ANTHROPIC_EXTRACTION_MODEL (text and vision) —
+`complete_json`'s default model — and on gemini it is GEMINI_EXTRACTION_MODEL.
 
 Malformed or off-contract output gets exactly one re-ask demanding valid
 JSON; after that the screening is dropped and logged. Nothing here raises.

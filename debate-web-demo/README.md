@@ -10,6 +10,8 @@ It deliberately skips everything product-shaped: no age gate, no guidelines,
 no report/block UI, no reconnect logic, no styling. **Not** a reference for a
 real web client.
 
+The messages it speaks are specified in [contracts/](../contracts).
+
 ## Run
 
 Backend first (all local):
@@ -17,7 +19,7 @@ Backend first (all local):
 1. `debate-infra`: `make up`
 2. `debate-api`: `.venv/bin/uvicorn app.main:app --port 8000`
 3. `debate-agent` (optional — only needed for the Fact Check button to work):
-   `python agent.py dev` with real `DEEPGRAM_API_KEY` + `GEMINI_API_KEY`, and
+   `python agent.py dev` with real `DEEPGRAM_API_KEY` + `ANTHROPIC_API_KEY`, and
    LiveKit creds matching the local dev server (`devkey` / `devsecret_change_me`).
 
 Then, from this folder:
@@ -46,7 +48,8 @@ file server works too.
 5. When the chip says **fact-checker: active** (needs debate-agent running),
    speak a factual claim on one side, then press **Fact Check** on the *other*
    side — it checks the opponent's last 30 seconds. A "checking…" notice
-   appears, then a verdict card with sources.
+   appears, then a verdict card with sources. The box above the verdicts shows the
+   live transcript of both speakers, with unfinished text dimmed.
 
 ## Notes / troubleshooting
 

@@ -8,7 +8,7 @@ import pytest
 
 from pipeline.llm_json import REASK_PROMPT
 from pipeline.models import PipelineError
-from pipeline.providers.anthropic_provider import extract_claims, verify_claim
+from pipeline.providers.anthropic_provider import AnthropicProvider, extract_claims, verify_claim
 from tests.conftest import FakeAnthropic, text_response
 
 GOOD_VERDICT = (
@@ -35,7 +35,7 @@ async def test_extract_parses_and_caps_at_two():
     claims, usage = await extract_claims(client, "Topic", "window")
     assert claims == ["A is 1", "B is 2"]
     assert usage["input_tokens"] == 100
-    assert client.messages.calls[0]["model"] == "claude-haiku-4-5-20251001"
+    assert client.messages.calls[0]["model"] == "claude-haiku-5-5"
 
 
 async def test_extract_empty_claims_ok():
@@ -69,7 +69,7 @@ async def test_extraction_model_404_is_not_silently_substituted():
     with pytest.raises(PipelineError):
         await extract_claims(client, "Topic", "window")
     assert len(client.messages.calls) == 1  # no retry with a different model
-    assert client.messages.calls[0]["model"] == "claude-haiku-4-5-20251001"
+    assert client.messages.calls[0]["model"] == "claude-haiku-5-5"
 
 
 # ---------------------------------------------------------------- verification
@@ -82,9 +82,14 @@ async def test_verify_happy_path_uses_web_search_tool():
     assert verdict.confidence == "high"
     assert verdict.sources == [{"title": "FBI UCR", "url": "https://ucr.fbi.gov"}]
     call = client.messages.calls[0]
-    assert call["model"] == "claude-sonnet-4-6"
+    assert call["model"] == "claude-sonnet-5-6"
     assert call["tools"] == [
-        {"type": "web_search_20250305", "name": "web_search", "max_uses": 3}
+        {
+            "type": "web_search_20260318",
+            "name": "web_search",
+            "max_uses": 3,
+            "allowed_callers": ["direct"],
+        }
     ]
 
 
@@ -132,4 +137,58 @@ async def test_verification_model_404_is_not_silently_substituted():
     with pytest.raises(PipelineError):
         await verify_claim(client, "T", "C")
     assert len(client.messages.calls) == 1
-    assert client.messages.calls[0]["model"] == "claude-sonnet-4-6"
+    assert client.messages.calls[0]["model"] == "claude-sonnet-5-6"
+
+
+# ------------------------------------------------------------- provider config
+
+
+@pytest.fixture
+def clean_model_env(monkeypatch):
+    for var in ("ANTHROPIC_EXTRACTION_MODEL", "ANTHROPIC_VERIFICATION_MODEL"):
+        monkeypatch.delenv(var, raising=False)
+    return monkeypatch
+
+
+def test_provider_model_defaults(clean_model_env):
+    provider = AnthropicProvider(client=FakeAnthropic([]))
+    assert provider.extraction_model == "claude-haiku-5-5"
+    assert provider.verification_model == "claude-sonnet-5-6"
+
+
+def test_blank_model_env_means_default(clean_model_env):
+    clean_model_env.setenv("ANTHROPIC_VERIFICATION_MODEL", "")
+    assert AnthropicProvider(client=FakeAnthropic([])).verification_model == "claude-sonnet-5-6"
+
+
+async def test_model_env_overrides_reach_every_call(clean_model_env):
+    clean_model_env.setenv("ANTHROPIC_EXTRACTION_MODEL", "custom-extract")
+    clean_model_env.setenv("ANTHROPIC_VERIFICATION_MODEL", "custom-verify")
+    client = FakeAnthropic(
+        [text_response('{"claims": ["A"]}'), text_response(GOOD_VERDICT), text_response("{}")]
+    )
+    provider = AnthropicProvider(client=client)
+    await provider.extract_claims("T", "window")
+    await provider.verify_claim("T", "A")
+    await provider.complete_json("system", "user")  # moderation path
+    assert [c["model"] for c in client.messages.calls] == [
+        "custom-extract",
+        "custom-verify",
+        "custom-extract",
+    ]
+
+
+async def test_overridden_model_404_is_not_silently_substituted(clean_model_env):
+    clean_model_env.setenv("ANTHROPIC_VERIFICATION_MODEL", "no-such-model")
+    client = FakeAnthropic([not_found_error()])
+    with pytest.raises(PipelineError) as excinfo:
+        await AnthropicProvider(client=client).verify_claim("T", "C")
+    assert "misconfigured" in excinfo.value.user_message
+    assert [c["model"] for c in client.messages.calls] == ["no-such-model"]
+
+
+def test_anthropic_requires_key(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    with pytest.raises(RuntimeError) as excinfo:
+        AnthropicProvider()
+    assert "ANTHROPIC_API_KEY is not set" in str(excinfo.value)

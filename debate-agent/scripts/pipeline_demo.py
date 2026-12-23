@@ -1,7 +1,7 @@
 """Validate keys and prompts: extraction -> verification on a mock transcript.
 
-Runs against the ACTIVE provider (LLM_PROVIDER env: gemini default, or
-anthropic) with no LiveKit, Deepgram, or Redis. Run this first:
+Runs against the ACTIVE provider (LLM_PROVIDER env: anthropic by default,
+gemini, or grok) with no LiveKit, Deepgram, or Redis. Run this first:
 
     python scripts/pipeline_demo.py
 """
@@ -19,11 +19,16 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from logging_config import configure_logging
+from pipeline.pricing import estimate_cost_usd
 from pipeline.providers import get_provider
 
 TOPIC = "Gun control"
 
-KEY_VARS = {"gemini": "GEMINI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}
+KEY_VARS = {
+    "gemini": "GEMINI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+    "grok": "XAI_API_KEY",
+}
 
 # ~20 lines of plausible debate audio for one speaker window each.
 MOCK_TRANSCRIPT = [
@@ -54,13 +59,20 @@ def window_for(stance: str) -> str:
     return " ".join(text for s, text in MOCK_TRANSCRIPT if s == stance)
 
 
-async def check_speaker(provider, stance: str) -> None:
+def format_cost(cost: "float | None") -> str:
+    return "unknown (model not in pipeline/pricing.py)" if cost is None else f"${cost:.4f}"
+
+
+async def check_speaker(provider, stance: str) -> "list[float | None]":
+    """Prints every verdict; returns the estimated cost of each model stage."""
     window = window_for(stance)
     print(f"\n{'=' * 72}\nSpeaker: {stance.upper()}  (window: {len(window)} chars)\n{'=' * 72}")
 
     t0 = time.time()
     claims, usage = await provider.extract_claims(TOPIC, window)
     print(f"\nExtracted {len(claims)} claim(s) in {time.time() - t0:.1f}s  (usage: {usage})")
+    costs = [estimate_cost_usd(provider.extraction_model, usage)]
+    print(f"Estimated extraction cost: {format_cost(costs[0])}")
     for claim in claims:
         print(f"  - {claim}")
 
@@ -71,11 +83,14 @@ async def check_speaker(provider, stance: str) -> None:
         payload = verdict.core_dict()
         payload["latency_s"] = round(time.time() - t0, 1)
         payload["usage"] = vusage
+        payload["estimated_cost_usd"] = estimate_cost_usd(provider.verification_model, vusage)
+        costs.append(payload["estimated_cost_usd"])
         print(json.dumps(payload, indent=2))
+    return costs
 
 
 async def main() -> None:
-    provider_name = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
+    provider_name = (os.getenv("LLM_PROVIDER") or "anthropic").strip().lower()
     key_var = KEY_VARS.get(provider_name)
     if key_var and not os.getenv(key_var):
         sys.exit(
@@ -90,10 +105,12 @@ async def main() -> None:
         f"(extraction={provider.extraction_model}, verification={provider.verification_model})"
     )
     try:
-        await check_speaker(provider, "pro")
-        await check_speaker(provider, "con")
+        costs = await check_speaker(provider, "pro")
+        costs += await check_speaker(provider, "con")
     finally:
         await provider.aclose()
+    total = None if None in costs else sum(costs)
+    print(f"\nEstimated cost of this run: {format_cost(total)}")
     print("\npipeline demo OK — prompts and keys are working")
 
 

@@ -42,6 +42,10 @@
     .verdict-word { font-weight: 700; text-transform: uppercase; }
     .v-true { color: #2ea043; } .v-false { color: #f85149; }
     .v-misleading { color: #d29922; } .v-unverifiable { color: #8b949e; }
+    #transcript { height: 180px; overflow-y: auto; border: 1px solid #2d333b;
+                  border-radius: 8px; padding: 8px 10px; }
+    #transcript .interim { opacity: 0.5; }
+    #transcript .pro { color: #2ea043; } #transcript .con { color: #db4c40; }
     .feed-notice { color: #8b949e; font-size: 12px; margin-bottom: 6px; }
     .claim { font-style: italic; }
     .sources a { color: #58a6ff; margin-right: 10px; }
@@ -94,6 +98,7 @@
       <button id="audioUnlockBtn" hidden>Click to enable audio</button>
       <button id="endBtn">End</button>
     </div>
+    <div id="transcript"></div>
     <div id="feed"></div>
   </section>
 

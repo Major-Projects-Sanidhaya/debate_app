@@ -13,6 +13,7 @@ import structlog
 from pipeline.cache import ClaimCache
 from pipeline.models import PipelineError, RoomMeta
 from pipeline.normalize import claim_hash
+from pipeline.pricing import estimate_cost_usd
 from pipeline.providers.base import LLMProvider
 from transcript import RollingTranscript, Segment, TranscriptMirror
 
@@ -51,6 +52,7 @@ class DebateSession:
         transcript: RollingTranscript,
         publish,  # async (dict) -> None; broadcast on the fact_check topic
         mirror: "TranscriptMirror | None" = None,
+        on_verdict=None,  # sync (dict) -> None; persists each published verdict
         clock=time.time,
     ):
         self.meta = meta
@@ -59,6 +61,7 @@ class DebateSession:
         self.transcript = transcript
         self._publish = publish
         self._mirror = mirror
+        self._on_verdict = on_verdict
         self._clock = clock
 
         self._inflight = False
@@ -117,7 +120,12 @@ class DebateSession:
                 }
             )
             await self._run_pipeline(
-                request_id, target_stance, window, mode="on_demand", emit_errors=True
+                request_id,
+                target_stance,
+                window,
+                mode="on_demand",
+                emit_errors=True,
+                requested_by=identity,
             )
         finally:
             self._inflight = False
@@ -149,7 +157,14 @@ class DebateSession:
     # -------------------------------------------------------------- pipeline
 
     async def _run_pipeline(
-        self, request_id: str, speaker_stance: str, window: str, *, mode: str, emit_errors: bool
+        self,
+        request_id: str,
+        speaker_stance: str,
+        window: str,
+        *,
+        mode: str,
+        emit_errors: bool,
+        requested_by: "str | None" = None,
     ) -> None:
         log = logger.bind(match_id=self.meta.match_id, mode=mode, request_id=request_id)
         started = self._clock()
@@ -175,14 +190,15 @@ class DebateSession:
             claim_log = log.bind(claim_hash=digest)
             cached = await self._cache.get(claim)
             if cached is not None:
-                await self._publish(
-                    self._verdict_message(request_id, cached, speaker_stance, mode)
-                )
+                message = self._verdict_message(request_id, cached, speaker_stance, mode)
+                await self._publish(message)
+                self._record_verdict(message, requested_by, usage=None, cost=0.0)
                 claim_log.info(
                     "fact_check_complete",
                     cache="hit",
                     verdict=cached.get("verdict"),
                     latency_s=round(self._clock() - started, 2),
+                    estimated_cost_usd=0.0,  # no model call was made
                 )
                 continue
 
@@ -195,9 +211,12 @@ class DebateSession:
                 continue
 
             await self._cache.put(claim, verdict)
-            await self._publish(
-                self._verdict_message(request_id, verdict.core_dict(), speaker_stance, mode)
+            message = self._verdict_message(
+                request_id, verdict.core_dict(), speaker_stance, mode
             )
+            await self._publish(message)
+            cost = estimate_cost_usd(self._provider.verification_model, vusage)
+            self._record_verdict(message, requested_by, usage=vusage, cost=cost)
             claim_log.info(
                 "fact_check_complete",
                 cache="miss",
@@ -205,6 +224,7 @@ class DebateSession:
                 confidence=verdict.confidence,
                 latency_s=round(self._clock() - started, 2),
                 usage=vusage,
+                estimated_cost_usd=cost,
             )
 
     # -------------------------------------------------------------- messages
@@ -225,6 +245,23 @@ class DebateSession:
             "mode": mode,
             "ts": int(self._clock()),
         }
+
+    def _record_verdict(
+        self,
+        message: dict,
+        requested_by: "str | None",
+        *,
+        usage: "dict | None",
+        cost: "float | None",
+    ) -> None:
+        if self._on_verdict is None:
+            return
+        record = {k: v for k, v in message.items() if k not in ("type", "match_id")}
+        record["id"] = str(uuid.uuid4())  # one request can publish several verdicts
+        record["requested_by"] = requested_by
+        record["usage"] = usage
+        record["estimated_cost_usd"] = cost
+        self._on_verdict(record)
 
     async def _error(self, request_id: str, message: str) -> None:
         await self._publish(

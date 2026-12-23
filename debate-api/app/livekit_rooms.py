@@ -1,8 +1,8 @@
 """Explicit LiveKit room creation at match time.
 
 The room is created before match_found goes out so debate-agent can join as a
-hidden participant and read match context from the room metadata (see the
-ROOM METADATA CONTRACT in the README). Room creation is best-effort by design:
+hidden participant and read match context from the room metadata (see
+contracts/room-metadata.md). Room creation is best-effort by design:
 users can debate without an agent, so failures are logged, never raised.
 """
 
@@ -40,7 +40,7 @@ def make_livekit_api(settings: Settings) -> api.LiveKitAPI:
 def build_room_metadata(
     match_id: uuid.UUID, topic: Topic, fact_check_mode: str, user_pro: str, user_con: str
 ) -> str:
-    # Exact shape of the ROOM METADATA CONTRACT — debate-agent parses this
+    # Exact shape of contracts/room-metadata.md — debate-agent parses this
     # verbatim; do not rename keys.
     return json.dumps(
         {

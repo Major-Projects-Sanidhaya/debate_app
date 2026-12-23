@@ -1,5 +1,5 @@
 // Data-channel contract with debate-agent (LiveKit topic "fact_check").
-// Field names mirror the contract exactly — do not rename.
+// Field names mirror contracts/data-channel.md exactly — do not rename.
 
 import type { FactCheckMode, Stance } from '@/api/types';
 

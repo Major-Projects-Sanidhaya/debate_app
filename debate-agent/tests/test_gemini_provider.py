@@ -213,8 +213,17 @@ async def test_complete_json_with_image_parts():
 # ---------------------------------------------------------- provider selection
 
 
-def test_get_provider_defaults_to_gemini(monkeypatch):
+@pytest.mark.parametrize("value", [None, ""])
+def test_get_provider_defaults_to_anthropic(monkeypatch, value):
     monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    if value is not None:
+        monkeypatch.setenv("LLM_PROVIDER", value)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-dummy")
+    assert isinstance(get_provider(), AnthropicProvider)
+
+
+def test_get_provider_selects_gemini(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
     monkeypatch.setenv("GEMINI_API_KEY", "dummy")
     assert isinstance(get_provider(), GeminiProvider)
 

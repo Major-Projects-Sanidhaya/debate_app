@@ -18,7 +18,15 @@ DEV_LIVEKIT_SECRET = "devsecret_change_me"
 DEV_INTERNAL_KEYS = frozenset({"", "dev_internal_key_change_me"})
 
 # Which API key each provider needs; also the set of providers we accept.
-PROVIDER_KEY_VARS = {"gemini": "GEMINI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}
+# Note: grok is verification-only and, unless GROK_EXTRACTION_MODEL is set,
+# delegates extraction to Gemini — so a default grok deploy also wants
+# GEMINI_API_KEY. The boot guard requires only the selected provider's own key
+# (XAI_API_KEY here); the extraction dependency is documented in .env.example.
+PROVIDER_KEY_VARS = {
+    "gemini": "GEMINI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+    "grok": "XAI_API_KEY",
+}
 
 # How long shutdown waits for in-flight moderation POSTs and data-channel
 # publishes before cancelling them. Kept under livekit-agents'
@@ -43,9 +51,10 @@ class AgentConfig:
     livekit_api_key: str = ""
     livekit_api_secret: str = ""
     deepgram_api_key: str = ""
-    llm_provider: str = "gemini"
+    llm_provider: str = "anthropic"
     gemini_api_key: str = ""
     anthropic_api_key: str = ""
+    xai_api_key: str = ""
     internal_api_key: str = ""
 
     @classmethod
@@ -56,9 +65,10 @@ class AgentConfig:
             livekit_api_key=_env("LIVEKIT_API_KEY"),
             livekit_api_secret=_env("LIVEKIT_API_SECRET"),
             deepgram_api_key=_env("DEEPGRAM_API_KEY"),
-            llm_provider=(_env("LLM_PROVIDER") or "gemini").lower(),
+            llm_provider=(_env("LLM_PROVIDER") or "anthropic").lower(),
             gemini_api_key=_env("GEMINI_API_KEY"),
             anthropic_api_key=_env("ANTHROPIC_API_KEY"),
+            xai_api_key=_env("XAI_API_KEY"),
             internal_api_key=_env("INTERNAL_API_KEY"),
         )
 
@@ -70,6 +80,7 @@ class AgentConfig:
         return {
             "gemini": self.gemini_api_key,
             "anthropic": self.anthropic_api_key,
+            "grok": self.xai_api_key,
         }.get(self.llm_provider, "")
 
     def production_problems(self) -> "list[str]":

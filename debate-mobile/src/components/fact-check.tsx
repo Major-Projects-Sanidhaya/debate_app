@@ -115,7 +115,13 @@ function VerdictCard({ verdict, yourStance }: { verdict: VerdictMessage; yourSta
   );
 }
 
-export function VerdictSheet({ yourStance }: { yourStance: Stance }) {
+export function VerdictSheet({
+  yourStance,
+  onOpenChange,
+}: {
+  yourStance: Stance;
+  onOpenChange: (open: boolean) => void;
+}) {
   const verdicts = useSessionStore((s) => s.verdicts);
   const unseen = useSessionStore((s) => s.unseenVerdicts);
   const markVerdictsSeen = useSessionStore((s) => s.markVerdictsSeen);
@@ -139,7 +145,13 @@ export function VerdictSheet({ yourStance }: { yourStance: Stance }) {
           />
         </View>
       ) : null}
-      <Pressable style={styles.handle} onPress={() => setOpen((o) => !o)}>
+      <Pressable
+        style={styles.handle}
+        onPress={() => {
+          setOpen(!open);
+          onOpenChange(!open);
+        }}
+      >
         <Text style={styles.handleText}>
           Verdicts{verdicts.length > 0 ? ` (${verdicts.length})` : ''} {open ? '▾' : '▴'}
         </Text>

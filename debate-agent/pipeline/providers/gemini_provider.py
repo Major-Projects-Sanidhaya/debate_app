@@ -1,4 +1,4 @@
-"""Google Gemini provider (default) — free AI Studio tier friendly.
+"""Google Gemini provider — free AI Studio tier friendly.
 
 Extraction uses native structured output (JSON mime type + response schema).
 Verification uses Google Search grounding; the API cannot combine grounding
@@ -27,6 +27,7 @@ from pipeline.llm_json import (
 )
 from pipeline.models import PipelineError, Verdict
 from pipeline.providers.base import LLMProvider
+from pipeline.providers.prompts import VERIFICATION_SYSTEM
 
 logger = structlog.get_logger(__name__)
 
@@ -53,31 +54,8 @@ Rules:
   ("it", "they", "this law") using the debate topic and surrounding text.
 - Prefer the most consequential, most checkable claims in the window."""
 
-VERIFICATION_SYSTEM = """You are a neutral, nonpartisan fact-checker for live political debates.
-
-Verify the single claim you are given. Use Google Search to confirm facts,
-statistics, or events; prefer primary and independent sources (government
-statistics, peer-reviewed research, official records, established wire
-services) over partisan or advocacy sources.
-
-Be liberal with "unverifiable": contested framing, value judgments, predictions,
-cherry-picked or ambiguous statistics, and claims with thin or conflicting evidence
-should be "unverifiable" rather than forced into true/false.
-
-Verdict meanings:
-- "true": the claim is accurate as stated.
-- "false": the claim is contradicted by reliable evidence.
-- "misleading": contains a kernel of truth but omits context that changes the picture.
-- "unverifiable": cannot be responsibly settled (see above).
-
-After your research, output STRICT JSON only — no prose before or after, no code fences:
-{"verdict":"true"|"false"|"misleading"|"unverifiable",
- "confidence":"high"|"medium"|"low",
- "summary":"<1-2 sentences, neutral tone>",
- "sources":[{"title":"...","url":"..."}]}
-
-Sources: at most 3, taken only from search results you actually relied on.
-Use an empty list when you did not rely on any source (e.g. unverifiable)."""
+# VERIFICATION_SYSTEM is shared across providers (held constant for the evals) —
+# see pipeline/providers/prompts.py.
 
 _EXTRACTION_SCHEMA = types.Schema(
     type=types.Type.OBJECT,

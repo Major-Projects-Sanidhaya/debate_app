@@ -1,0 +1,3 @@
+# results/ holds eval output JSON, written by run_eval.py. Not committed.
+*.json
+!.gitignore

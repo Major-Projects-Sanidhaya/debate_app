@@ -13,6 +13,7 @@ ENV_VARS = (
     "LLM_PROVIDER",
     "GEMINI_API_KEY",
     "ANTHROPIC_API_KEY",
+    "XAI_API_KEY",
     "INTERNAL_API_KEY",
 )
 
@@ -45,7 +46,7 @@ def clean_env(monkeypatch):
 def test_from_env_defaults(clean_env):
     config = AgentConfig.from_env()
     assert config.env == "development"
-    assert config.llm_provider == "gemini"
+    assert config.llm_provider == "anthropic"
     assert config.is_production is False
 
 
@@ -107,6 +108,29 @@ def test_anthropic_requires_anthropic_key():
     with pytest.raises(RuntimeError) as excinfo:
         config.enforce_production_guards()
     assert "ANTHROPIC_API_KEY is not set" in str(excinfo.value)
+
+
+def test_grok_requires_xai_key():
+    config = prod_config(llm_provider="grok", gemini_api_key="gem")  # no xai_api_key
+    with pytest.raises(RuntimeError) as excinfo:
+        config.enforce_production_guards()
+    assert "XAI_API_KEY is not set" in str(excinfo.value)
+    assert "LLM_PROVIDER=grok" in str(excinfo.value)
+
+
+def test_grok_accepts_xai_key():
+    # Grok selected + its key present -> boots (Gemini key not required by the
+    # guard, even though default grok delegates extraction to Gemini).
+    prod_config(llm_provider="grok", xai_api_key="xai-real", gemini_api_key="").enforce_production_guards()
+
+
+def test_from_env_reads_xai_key(clean_env):
+    clean_env.setenv("LLM_PROVIDER", "grok")
+    clean_env.setenv("XAI_API_KEY", "  xai-key  ")
+    config = AgentConfig.from_env()
+    assert config.llm_provider == "grok"
+    assert config.xai_api_key == "xai-key"
+    assert config.provider_key() == "xai-key"
 
 
 def test_inactive_provider_key_is_not_required():

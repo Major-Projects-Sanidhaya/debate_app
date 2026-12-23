@@ -3,23 +3,25 @@
 AI fact-checking worker for the debate app. A [LiveKit Agents](https://docs.livekit.io/agents/)
 worker joins every match room as the hidden participant **`fc-agent`**, transcribes both
 debaters in real time (Deepgram streaming STT), extracts checkable claims and verifies them
-against the web via a pluggable LLM provider — **Google Gemini (free AI Studio tier) by
-default, Anthropic selectable** — and publishes verdicts over the room data channel
-(topic `fact_check`). LiveKit + Redis come from [debate-infra](../debate-infra); rooms and
+against the web via a pluggable LLM provider — **Anthropic Claude by default, Google
+Gemini (free AI Studio tier) and xAI Grok selectable** — and publishes verdicts over the room data channel
+(topic `fact_check`). Wire contracts live in [contracts/](../contracts). LiveKit + Redis come from [debate-infra](../debate-infra); rooms and
 metadata come from [debate-api](../debate-api); [debate-mobile](../debate-mobile) renders
 the verdicts.
 
-## Setup (Python 3.10)
+## Setup
+
+Python 3.10+ (the local venv is 3.10, the Docker image is 3.12).
 
 ```sh
 python3.10 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env    # fill in DEEPGRAM_API_KEY and GEMINI_API_KEY
+cp .env.example .env    # fill in DEEPGRAM_API_KEY and ANTHROPIC_API_KEY
 ```
 
 **Run this first** — validates prompts and your LLM key with zero LiveKit/Deepgram
 involvement (extraction → search-grounded verification on a mock transcript; prints
-the active provider and verdict JSON):
+the active provider, verdict JSON, and an estimated cost):
 
 ```sh
 python scripts/pipeline_demo.py
@@ -37,36 +39,83 @@ match (e.g. `python -m scripts.two_client_demo` in debate-api) and watch it join
 
 ## LLM providers
 
-`LLM_PROVIDER` selects the implementation behind `pipeline/providers/`:
+`LLM_PROVIDER` selects the implementation behind `pipeline/providers/` —
+`anthropic` (default), `gemini`, or `grok`:
 
-| | `gemini` (default) | `anthropic` |
-|---|---|---|
-| Extraction | `gemini-2.5-flash-lite`, native JSON schema output | `claude-haiku-4-5-20251001`, strict-JSON prompt |
-| Verification | `gemini-2.5-flash` + Google Search grounding | `claude-sonnet-4-6` + `web_search` tool |
-| Sources | grounding metadata (Google redirect URIs, titles shown); model JSON as fallback | model-reported search results |
-| Key | `GEMINI_API_KEY` — free at [aistudio.google.com/apikey](https://aistudio.google.com/apikey) | `ANTHROPIC_API_KEY` |
+| | `anthropic` (default) | `gemini` | `grok` |
+|---|---|---|---|
+| Extraction | `claude-haiku-5-5`, strict-JSON prompt | `gemini-2.5-flash-lite`, native JSON schema | **delegates to Gemini** (or `GROK_EXTRACTION_MODEL`) |
+| Verification | `claude-sonnet-5-6` + `web_search` | `gemini-2.5-flash` + Google Search | `grok-4.3` + Live web **+ X** search |
+| Sources | model-reported search results | grounding metadata; model JSON fallback | API citations (X posts → `@handle` title); model JSON fallback |
+| Key | `ANTHROPIC_API_KEY` — [platform.claude.com](https://platform.claude.com) | `GEMINI_API_KEY` — free at [aistudio.google.com](https://aistudio.google.com/apikey) | `XAI_API_KEY` — [console.x.ai](https://console.x.ai) |
 
-- **Switching back to Anthropic is one line in `.env`:** `LLM_PROVIDER=anthropic`
-  (with `ANTHROPIC_API_KEY` set). Nothing else changes — session logic, contracts,
-  cooldowns, cache, and logging fields are identical across providers.
+The verification **system prompt is held constant across all three**
+(`pipeline/providers/prompts.py`) so the evals below compare models, not
+prompts.
+
+- **Switching providers is one line in `.env`:** `LLM_PROVIDER=gemini` or
+  `LLM_PROVIDER=grok` (with the matching key set). Nothing else changes —
+  session logic, contracts, cooldowns, cache, and logging fields are identical.
+- **Grok is verification-only**, chosen for live X/web grounding on recent
+  events. Extraction stays on the cheap model: unless `GROK_EXTRACTION_MODEL`
+  is set, it falls back to the Gemini extraction model, so a default grok setup
+  also wants `GEMINI_API_KEY` (set `GROK_EXTRACTION_MODEL` to keep everything on
+  xAI). The billable Live Search count is logged as `search_tool_calls` (xAI
+  meters it separately, ~$5/1k). Check current ids at
+  [docs.x.ai/docs/models](https://docs.x.ai/docs/models) — an unknown id
+  surfaces an error, never a silent swap.
 - **Free-tier privacy note:** on the AI Studio free tier, Google may use prompts and
   responses for product improvement. Fine for testing with mock/dev debates; switch
   to a paid Gemini key or `LLM_PROVIDER=anthropic` before handling anything sensitive.
 - **Free-tier quotas:** on 429 the agent retries once when Google names a retry delay
   ≤ 10s, otherwise surfaces "Fact-checker is busy". Quota events are logged as
   `event="gemini_quota"` so free-tier limits stay visible.
-- Gemini model ids are overridable via `GEMINI_EXTRACTION_MODEL` /
+- Model ids are overridable via `ANTHROPIC_EXTRACTION_MODEL` /
+  `ANTHROPIC_VERIFICATION_MODEL` and `GEMINI_EXTRACTION_MODEL` /
   `GEMINI_VERIFICATION_MODEL`. If an id 404s, the agent logs it and errors — it never
-  silently substitutes; list models via the API or check
-  [ai.google.dev](https://ai.google.dev/gemini-api/docs/models) (Anthropic path:
-  docs.claude.com).
+  silently substitutes. Current ids:
+  [Claude](https://platform.claude.com/docs/en/about-claude/models/overview),
+  [Gemini](https://ai.google.dev/gemini-api/docs/models).
+
+## Comparing providers (evals)
+
+Which model should fact-check a live political debate is an empirical question,
+not a vibe. A provider can *feel* authoritative and still be quietly biased —
+calling one side's false claims false while hedging on the other's, or over-
+using "unverifiable" to dodge settled facts. The only way to know is to measure
+it, on the same claims, with the same prompt.
+
+`evals/` does that:
+
+- `evals/claims.jsonl` — 40 seed claims whose truth value is publicly settled
+  from primary sources, **deliberately balanced**: 10 false claims commonly
+  made from the left, 10 false claims commonly made from the right, 10 true
+  claims split across both, and 10 genuinely contested/predictive/value-laden
+  ones where `unverifiable` is the correct answer. Each carries a `lean`
+  (which side typically makes it) used **only to slice results — never shown to
+  the model**.
+- `evals/run_eval.py` runs verification on every claim per provider and reports
+  overall accuracy, **accuracy sliced by lean**, false-positive rate (calling
+  true things false), over-hedge rate (calling settled things unverifiable),
+  mean latency, mean cost estimate, and a disagreement table where providers
+  differ. Results are written to `evals/results/<provider>-<timestamp>.json`.
+
+```sh
+python evals/run_eval.py --provider gemini --provider grok
+```
+
+**What to look for is directional symmetry.** A trustworthy fact-checker should
+get false-left and false-right claims wrong at *the same* rate; a large gap in
+the by-lean accuracy or false-positive columns is a partisan skew, and it
+matters more than a point or two of headline accuracy. Pick the model that is
+both accurate and even-handed — and re-run the evals whenever you change the
+model or the shared prompt.
 
 ## Content moderation
 
 Alongside fact-checking, the agent screens each debate for policy violations and
 reports them to debate-api's internal intake
-(`POST {INTERNAL_API_URL}/internal/moderation/events`, header `X-Internal-Key`).
-debate-api decides what to do — a `severity: "severe"` event terminates the match
+([contracts/internal.md](../contracts/internal.md)). debate-api decides what to do — a `severity: "severe"` event terminates the match
 (LiveKit room deleted, `ended_reason='moderation'`, offender flagged).
 
 **Moderation never delays or breaks fact-checking.** Screening runs in
@@ -91,10 +140,8 @@ the session.
   writes a frame to disk, Redis, or logs; moderation logs carry only
   `{match_id, stance, category, severity, latency, ts}`.
 - **Model** — moderation goes through the active provider's `complete_json`, so
-  it follows `LLM_PROVIDER` like everything else. On `LLM_PROVIDER=anthropic`
-  that is `claude-haiku-4-5-20251001` for both text and vision; on the `gemini`
-  default it is the provider's configured fast model (keeps dev on the free
-  tier). Switch providers to move moderation with it.
+  it follows `LLM_PROVIDER` like everything else. On `anthropic` and `gemini`
+  that is the provider's extraction model, for both text and vision. Switch providers to move moderation with it.
 
 ### Dev test hook
 
@@ -124,8 +171,8 @@ things worth knowing first:
   anything.
 - **`ENV=production` refuses to start** on dev LiveKit credentials, a missing
   `DEEPGRAM_API_KEY` or `INTERNAL_API_KEY`, or a missing key for the *selected*
-  provider (`GEMINI_API_KEY` when `LLM_PROVIDER=gemini`, `ANTHROPIC_API_KEY`
-  when `anthropic`). Each problem is logged as JSON before the process exits 1.
+  provider (`ANTHROPIC_API_KEY` when `LLM_PROVIDER` is `anthropic` or unset,
+  `GEMINI_API_KEY` when `gemini`, `XAI_API_KEY` when `grok`). Each problem is logged as JSON before the process exits 1.
 
 Production runs `python agent.py start` (the Dockerfile CMD); `dev` adds
 hot-reload. On SIGTERM the worker drains for up to 5 minutes, then each job
@@ -135,23 +182,28 @@ flushes in-flight moderation POSTs before closing its clients.
 
 ```
 LiveKit room (match_<id>, metadata set by debate-api)
-   │ audio tracks (pro / con)          │ data topic "fact_check"
+   │ audio tracks (pro / con)          │ data topics "fact_check", "transcript"
    ▼                                   ▲
 agent.py ── Deepgram STT (per track) ──┤   {"agent_ready"} / status / verdicts / errors
-   │  FINAL segments, attributed       │
+   │                                   │
+   ├─ live_transcript.py ──────────────┤   interim + final captions, sync replay
+   │    └─ finals -> debate-api every 3s and on shutdown
+   │  FINAL segments, own queue        │
    ▼                                   │
 session.py  DebateSession ─────────────┘
    ├─ RollingTranscript (+ Redis mirror transcript:{match_id}, 24h TTL)
    ├─ rate limits: 10s per-user cooldown, 1 in-flight per room,
    │               auto mode: ≥20s per speaker, drop (never queue)
-   └─ pipeline/providers/       LLM_PROVIDER: gemini (default) | anthropic
+   └─ pipeline/providers/       LLM_PROVIDER: anthropic (default) | gemini | grok
         ├─ base.py              interface: extract_claims / verify_claim /
         │                       complete_json (generic strict-JSON + optional image —
         │                       the moderation screening will reuse this)
         ├─ gemini_provider.py   structured-output extraction; Search-grounded
         │                       verification (JSON-in-text + one re-ask: the API
         │                       can't combine JSON mode with grounding)
-        ├─ anthropic_provider.py  the original implementation, moved unchanged
+        ├─ anthropic_provider.py  strict-JSON prompts; web_search verification
+        ├─ grok_provider.py     verification with live web + X search
+        ├─ ../pricing.py        per-model prices -> estimated_cost_usd in the logs
         └─ ../cache.py          claim_cache:{sha256(normalized)} — 72h, never "unverifiable"
 
 moderation/  (fire-and-forget, never blocks the above)
@@ -160,8 +212,8 @@ moderation/  (fire-and-forget, never blocks the above)
    ├─ classifier.py      text + vision screening via provider.complete_json,
    │                     strict JSON with one re-ask then drop
    ├─ frames.py          rtc frame -> <=512px JPEG in memory (never persisted)
-   ├─ internal_client.py POST /internal/moderation/events, X-Internal-Key,
-   │                     retry once then log and drop; never raises
+   ├─ internal_client.py all X-Internal-Key POSTs (moderation events, transcript
+   │                     batches, verdicts): retry once, log and drop, never raises
    └─ config.py          INTERNAL_API_*, MODERATION_TEST_PHRASE, VIDEO_*
 ```
 
@@ -172,38 +224,52 @@ moderation/  (fire-and-forget, never blocks the above)
   *opponent's* last 30s. **Auto** (only when metadata says `auto`): each finalized
   segment considers that *speaker's* last 20s. Auto failures stay in logs — no error
   spam on the data channel.
-- `session.py`, `pipeline/`, and `moderation/` import no LiveKit — the whole
-  decision core is unit-testable (`pytest`, 111 tests, all external services
-  mocked).
+- **Live transcript** publishing runs in its own task and the fact-check path on its
+  own queue, so neither waits for the other. A restarted agent carries on the match's
+  numbering and times from `transcript_start:{match_id}` in Redis.
+- Every published verdict is also stored through debate-api (`fact_checks`), with who
+  asked for it, token usage and estimated cost.
+- `session.py`, `live_transcript.py`, `pipeline/`, and `moderation/` import no LiveKit — the whole
+  decision core is unit-testable (`pytest`, all external services mocked).
 - Every check logs `match_id`, mode, claim hash, cache hit/miss, verdict, latency,
-  and provider token usage (same `input_tokens`/`output_tokens` fields for both
+  and provider token usage (same `input_tokens`/`output_tokens` fields for all
   providers; Gemini adds `thought_tokens` when present) as JSON for cost tracking.
-- Verification keeps the same envelope on both providers: 25s timeout, one retry,
+  `fact_check_complete` also carries `estimated_cost_usd` (see Cost notes).
+- Verification keeps the same envelope on every provider: 25s timeout, one retry,
   then `fact_check_error`.
 
-The data-channel and room-metadata contracts are implemented verbatim from the spec —
-field names must not change (debate-mobile parses them exactly).
+The [data-channel](../contracts/data-channel.md) and
+[room-metadata](../contracts/room-metadata.md) contracts are frozen: field names must
+not change (debate-mobile parses them exactly).
 
 ## Cost notes
 
-**Gemini (default):** the AI Studio free tier bills nothing — the constraint is
-rate/daily quotas, not dollars. Watch for `gemini_quota` log events; grounded search
-requests on flash also have their own free daily allotment. The rate limits below
-keep a debate well inside them.
+Each `fact_check_complete` log line carries `estimated_cost_usd`, computed from that
+verification's `usage` and the per-model table in `pipeline/pricing.py`:
 
-**Anthropic (when switched back):** per fact-check (typical):
+- It is `null` for a model missing from the table (all Gemini and Grok models today),
+  and `0.0` on a cache hit.
+- It covers the verification that produced the verdict. Extraction usage is on the
+  `claims_extracted` line; timed-out attempts and moderation calls are not counted.
 
-- **Extraction** — Haiku 4.5 ($1/$5 per MTok): ~500 in / ~60 out ≈ **$0.001**
-- **Verification** — Sonnet 4.6 ($3/$15 per MTok): ~2–6K in (search results) / ~300 out,
-  plus web search at $10 per 1,000 searches (≤3 per claim) ≈ **$0.02–0.05 per claim**
-- Up to 2 claims per check → worst case ~**$0.10 per on-demand request**
+**Anthropic (default):** measured with `scripts/pipeline_demo.py`, December 2026:
 
-What keeps this bounded on either provider: the 10s per-user cooldown, one in-flight
+- **Extraction** — Haiku 5.5 ($0.10/$0.50 per MTok): under **$0.001** per check
+- **Verification** — Sonnet 5.6 ($2/$10 per MTok): ~14–34K in (search results) /
+  ~300–950 out, plus web search at $10 per 1,000 searches (≤3 per claim)
+  ≈ **$0.04–0.10 per claim**
+- Up to 2 claims per check → roughly **$0.20 per on-demand request** at the high end
+
+The `web_search_20260318` tool runs with `allowed_callers: ["direct"]`, which turns off
+dynamic filtering: for single claims it was about twice as slow and read more tokens.
+
+**Gemini:** the AI Studio free tier bills nothing — the constraint is rate/daily
+quotas, not dollars. Watch for `gemini_quota` log events; grounded search requests on
+flash also have their own free daily allotment.
+
+What keeps this bounded on any provider: the 10s per-user cooldown, one in-flight
 check per room, auto mode's 20s per-speaker gap with drop-don't-queue, and the 72h
-claim cache (repeated talking points across matches are free). The
-`web_search_20250305` tool variant on the Anthropic path is pinned by the contract;
-claude-sonnet-4-6 also supports the newer `web_search_20260209` (dynamic filtering)
-if the contract is ever revised.
+claim cache (repeated talking points across matches are free).
 
 ## Tests
 
@@ -211,12 +277,21 @@ if the contract is ever revised.
 pytest
 ```
 
-111 tests, all external services mocked. Covers: normalization/hashing, cache
-roundtrip + never-cache-unverifiable, metadata parsing incl. fallback, the Anthropic
-strict-JSON re-ask-once-then-error flow, verification timeout/retry, model-404
-no-substitution on both providers, Gemini structured-output extraction, grounded
-sources (override, fallback, cap), the grounding-compatible re-ask, 429 quota
-retry/fail-fast behavior, provider selection via `LLM_PROVIDER`, cooldown,
-single-flight, empty-window and non-participant errors, auto-mode per-speaker gating
-and inflight drops, and the full on-demand flow run through **both real provider
-implementations** over scripted fakes.
+185 tests, all external services mocked (no API keys needed). Covers:
+normalization/hashing, cache roundtrip + never-cache-unverifiable, metadata
+parsing incl. fallback, the Anthropic strict-JSON re-ask-once-then-error flow,
+verification timeout/retry, model-404 no-substitution on all three providers,
+Gemini structured-output extraction, grounded sources (override, fallback,
+cap), the grounding-compatible re-ask, 429 quota retry/fail-fast, provider
+selection via `LLM_PROVIDER`, model-id env overrides, cost estimates, cooldown, single-flight, empty-window and
+non-participant errors, auto-mode per-speaker gating and inflight drops, and
+the full on-demand flow through the real provider implementations over scripted
+fakes.
+
+Grok-specific: JSON-from-text with re-ask, sources from the citation payload
+(clamped to 3, X-post `@handle` titles, dedup across citations + annotations,
+model-JSON fallback), the `search_tool_calls` cost field, extraction delegating
+to Gemini by default vs. running on Grok when `GROK_EXTRACTION_MODEL` is set,
+and the `XAI_API_KEY` boot guard. Eval scoring math (accuracy, lean slicing,
+false-positive / over-hedge rates, disagreement detection, cost arithmetic) is
+unit-tested on a fixture without hitting any API.

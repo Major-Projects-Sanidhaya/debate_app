@@ -37,6 +37,12 @@ def usage_dict(response) -> dict:
         "input_tokens": getattr(usage, "input_tokens", 0) or 0,
         "output_tokens": getattr(usage, "output_tokens", 0) or 0,
     }
+    # Only present when something enables prompt caching (we don't, but a proxy
+    # behind ANTHROPIC_BASE_URL may). Billed, and not part of input_tokens.
+    for key in ("cache_creation_input_tokens", "cache_read_input_tokens"):
+        cached = getattr(usage, key, None)
+        if cached:
+            out[key] = cached
     server = getattr(usage, "server_tool_use", None)
     searches = getattr(server, "web_search_requests", None)
     if searches:

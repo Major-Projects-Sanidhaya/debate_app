@@ -61,7 +61,7 @@ def _fallback_meta(room_name: str) -> RoomMeta:
 
 
 def parse_room_metadata(raw: "str | None", *, room_name: str) -> RoomMeta:
-    """Parse the ROOM METADATA CONTRACT set by debate-api.
+    """Parse the room metadata set by debate-api (contracts/room-metadata.md).
 
     Missing or invalid metadata degrades to on_demand mode with topic
     "unknown" (warning logged) — the agent still serves manual checks.

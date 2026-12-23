@@ -26,6 +26,7 @@ import { AGENT_IDENTITY } from '@/api/fact-check';
 import type { MatchFound, ReportReason } from '@/api/types';
 import { FactCheckButton, FactCheckChip, Toast, VerdictSheet } from '@/components/fact-check';
 import { ReportModal } from '@/components/report-modal';
+import { TranscriptPanel } from '@/components/transcript';
 import { Button, colors, Screen } from '@/components/ui';
 import { useFactCheck } from '@/hooks/use-fact-check';
 import { useAuthStore } from '@/state/auth-store';
@@ -159,6 +160,7 @@ function RoomInner({
   const [reportVisible, setReportVisible] = useState(false);
   const [menuVisible, setMenuVisible] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [verdictsOpen, setVerdictsOpen] = useState(false);
 
   // debate-api deletes the LiveKit room when moderation ends a match — the
   // only thing that removes a room out from under a live debate. Any other
@@ -277,7 +279,9 @@ function RoomInner({
       </View>
 
       <View style={styles.controls}>
-        <VerdictSheet yourStance={match.your_stance} />
+        {/* Both sheets open at once would cover the video. */}
+        <TranscriptPanel yourStance={match.your_stance} hidden={verdictsOpen} />
+        <VerdictSheet yourStance={match.your_stance} onOpenChange={setVerdictsOpen} />
         <FactCheckButton status={chipStatus} phase={phase} onPress={requestFactCheck} />
         <View style={styles.toggleRow}>
           <Button

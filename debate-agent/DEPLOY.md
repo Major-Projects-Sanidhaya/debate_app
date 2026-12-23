@@ -21,8 +21,8 @@ LIVEKIT_URL=wss://your-project.livekit.cloud
 LIVEKIT_API_KEY=API...            # LiveKit Cloud → Settings → Keys
 LIVEKIT_API_SECRET=...
 DEEPGRAM_API_KEY=...
-LLM_PROVIDER=gemini
-GEMINI_API_KEY=...
+LLM_PROVIDER=anthropic
+ANTHROPIC_API_KEY=...
 REDIS_URL=redis://localhost:6379/0
 INTERNAL_API_URL=https://<debate-api-domain>
 INTERNAL_API_KEY=<same value as debate-api>
@@ -65,15 +65,15 @@ Redis instance.
    | `LIVEKIT_API_KEY` | LiveKit Cloud key |
    | `LIVEKIT_API_SECRET` | LiveKit Cloud secret |
    | `DEEPGRAM_API_KEY` | Deepgram console |
-   | `LLM_PROVIDER` | `gemini` |
-   | `GEMINI_API_KEY` | Google AI Studio |
+   | `LLM_PROVIDER` | `anthropic` |
+   | `ANTHROPIC_API_KEY` | [platform.claude.com](https://platform.claude.com) |
    | `REDIS_URL` | `${{Redis.REDIS_URL}}` — the same Redis as debate-api |
    | `INTERNAL_API_URL` | `https://<debate-api-domain>` |
    | `INTERNAL_API_KEY` | **exactly** debate-api's value |
    | `MODERATION_TEST_PHRASE` | leave **unset** in production |
 
-   Using `LLM_PROVIDER=anthropic` instead? Set `ANTHROPIC_API_KEY` and drop
-   `GEMINI_API_KEY` — only the selected provider's key is required.
+   Using `LLM_PROVIDER=gemini` instead? Set `GEMINI_API_KEY` and drop
+   `ANTHROPIC_API_KEY` — only the selected provider's key is required.
 
 4. Deploy.
 
@@ -151,7 +151,7 @@ With no active job, shutdown takes about a second.
 problem and exits 1 before connecting to anything:
 
 ```json
-{"event": "fatal_config_error", "problem": "GEMINI_API_KEY is not set, but LLM_PROVIDER=gemini requires it", "env": "production", "level": "error"}
+{"event": "fatal_config_error", "problem": "ANTHROPIC_API_KEY is not set, but LLM_PROVIDER=anthropic requires it", "env": "production", "level": "error"}
 ```
 
 It refuses to start when, with `ENV=production`: `LIVEKIT_API_KEY` is missing or

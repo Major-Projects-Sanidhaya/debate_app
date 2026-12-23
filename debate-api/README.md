@@ -5,7 +5,7 @@ by device, pick a topic and stance, and get paired over a websocket with
 someone holding the opposite stance; the service mints LiveKit tokens and both
 clients join the same video room. Postgres, Redis, and a LiveKit dev server
 come from [debate-infra](../debate-infra); the Expo client lives in
-debate-mobile and is built against the exact API contract below.
+debate-mobile and is built against the exact shapes in [contracts/](../contracts).
 
 ## Stack
 
@@ -48,37 +48,14 @@ Auths two devices, joins them pro/con on the first topic, prints both
 `match_found` payloads (including decoded LiveKit token claims), and ends the
 match. Exits non-zero if anything doesn't match the contract.
 
-## API contract (mirrored by debate-mobile — do not change shapes)
+## API contract
 
-- `POST /auth/device` `{"device_id": "<uuid>", "over_18": true}` →
-  `201 {"token": "<jwt>", "user_id": "<uuid>"}`. Idempotent per `device_id`.
-  403 if `over_18` is not true or the user is banned. The JWT (HS256, `sub` =
-  user id, 30-day expiry) goes in `Authorization: Bearer` for everything else.
-- `GET /topics` → `200 [{"id": 1, "title": "Gun control"}, ...]`
-- `WS /ws/match?token=<jwt>` — token in the query string because browser
-  WebSocket clients can't set headers.
-  - client→server: `{"type":"join","topic_id":1,"stance":"pro|con","fact_check_mode":"on_demand|auto"}`,
-    `{"type":"cancel"}`
-  - server→client: `{"type":"queued"}` ·
-    `{"type":"match_found","match_id","room_name":"match_<id>","livekit_url","livekit_token","topic":{"id","title"},"your_stance","peer_stance","fact_check_mode"}` ·
-    `{"type":"error","message"}`
-  - `fact_check_mode` resolves to `"auto"` only if **both** users chose auto.
-- `POST /matches/{match_id}/end` → 204, idempotent, either participant.
-- `POST /matches/{match_id}/report`
-  `{"reason":"harassment|hate_speech|sexual_content|violence_threat|underage|spam_other","details":"<=500 chars, optional"}`
-  → 204. Participant-only (403 otherwise). Idempotent per `(reporter, match)`.
-- `POST /matches/{match_id}/block` → 204. Blocks the other participant.
-  Participant-only, idempotent.
-- Banned surfaces: `POST /auth/device` for a banned device → `403
-  {"detail":"account_suspended"}`; a banned user's WS join gets
-  `{"type":"error","message":"account_suspended"}` then close.
-- `GET /healthz` → `{"status":"ok"}` (no auth).
+Frozen — do not change shapes. The single source of truth is [contracts/](../contracts):
 
-### Internal moderation intake (debate-agent → api)
-
-- `POST /internal/moderation/events`, header `X-Internal-Key: <INTERNAL_API_KEY>`
-  `{"match_id","source":"transcript|video","stance":"pro|con","category":"harassment_hate|sexual_content|minor_safety|violence_threat|self_harm|test","severity":"medium|severe","excerpt":"<=300 chars","ts":<unix>}`
-  → 204. 401 on missing/wrong key.
+- [rest.md](../contracts/rest.md) — auth, topics, end / report / block, health
+- [matchmaking-ws.md](../contracts/matchmaking-ws.md) — `WS /ws/match`
+- [room-metadata.md](../contracts/room-metadata.md) — LiveKit room, metadata, tokens
+- [internal.md](../contracts/internal.md) — moderation events, transcripts and verdicts from debate-agent, shared Redis keys
 
 ## Moderation
 
@@ -99,7 +76,15 @@ Additive schema (migration `0002`): `reports`, `blocks`, `moderation_events`,
   skips any blocked either way, re-inserts skipped candidates at the head in
   original order, and matches the first eligible one (else enqueues the caller).
 
-Scripts:
+## Transcripts and verdicts
+
+Migration `0003` adds `transcript_segments` (primary key `(match_id, seq)`; read a debate
+with `ORDER BY seq`) and `fact_checks` (one row per published verdict, with
+`requested_by`, `mode`, `usage` and `estimated_cost_usd`). debate-agent writes both
+through `app/routes/internal_matches.py`. Rows are kept until you delete them; the Redis
+transcript that moderation uses still expires after 24h.
+
+## Scripts
 
 - `python -m scripts.moderate <cmd>` — `list-reports`, `list-events`,
   `list-flagged`, `show-transcript <match_id>` (reads `transcript:{match_id}`
@@ -137,14 +122,8 @@ candidates at the head preserving order, and matches the first eligible one.
 ### LiveKit room + metadata (consumed by debate-agent)
 
 At match time — before `match_found` goes out — the server explicitly creates
-the LiveKit room (`match_<match_id>`, `empty_timeout: 300`) via RoomService,
-with metadata debate-agent parses verbatim to discover match context:
-
-```json
-{"match_id":"<uuid>","topic_id":1,"topic":"Gun control",
- "fact_check_mode":"on_demand"|"auto",
- "user_pro":"<uuid>","user_con":"<uuid>"}
-```
+the LiveKit room via RoomService, with metadata debate-agent parses to discover
+match context. Shape: [contracts/room-metadata.md](../contracts/room-metadata.md).
 
 If the room already exists it's treated as success (warning logged), and any
 room-creation failure is logged but never blocks `match_found` — users can
@@ -165,7 +144,11 @@ ended_at, ended_reason)` · `reports(id, match_id, reporter_id, reported_id,
 reason, details, created_at, unique(reporter_id, match_id))` ·
 `blocks(blocker_id, blocked_id, created_at, pk(blocker_id, blocked_id))` ·
 `moderation_events(id, match_id, source, stance, user_id, category, severity,
-excerpt, created_at)` — migrations `0001` (core) and `0002` (moderation).
+excerpt, created_at)` · `transcript_segments(match_id, seq, stance, text,
+start_ms, end_ms, created_at, pk(match_id, seq))` · `fact_checks(id, match_id,
+request_id, requested_by, mode, speaker_stance, claim, verdict, confidence,
+summary, sources, usage, estimated_cost_usd, created_at)` — migrations `0001`
+(core), `0002` (moderation) and `0003` (transcripts and verdicts).
 `python -m scripts.seed` inserts 10 contested topics, idempotently.
 
 ## Tests

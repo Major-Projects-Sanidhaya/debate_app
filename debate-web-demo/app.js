@@ -22,6 +22,7 @@ try {
 const API_BASE_KEY = 'debate_web_api_base';
 const DEVICE_ID_KEY = 'debate_web_device_id';
 const FACT_CHECK_TOPIC = 'fact_check';
+const TRANSCRIPT_TOPIC = 'transcript';
 const AGENT_IDENTITY = 'fc-agent';
 
 const apiBaseInput = $('apiBase');
@@ -175,11 +176,16 @@ async function enterRoom() {
   room.on(RoomEvent.DataReceived, (payload, _participant, _kind, topic) => {
     // The agent is a hidden participant: its packets arrive with no sender,
     // so filter on topic + message shape only.
-    if (topic !== FACT_CHECK_TOPIC) return;
+    if (topic !== FACT_CHECK_TOPIC && topic !== TRANSCRIPT_TOPIC) return;
     let msg;
     try { msg = JSON.parse(new TextDecoder().decode(payload)); } catch { return; }
-    if (msg && typeof msg === 'object') onAgentMessage(msg);
+    if (!msg || typeof msg !== 'object') return;
+    if (topic === TRANSCRIPT_TOPIC) onTranscriptMessage(msg);
+    else onAgentMessage(msg);
   });
+
+  room.on(RoomEvent.Connected, () => requestTranscriptSync());
+  room.on(RoomEvent.Reconnected, () => requestTranscriptSync());
 
   room.on(RoomEvent.AudioPlaybackStatusChanged, () => {
     // Browser autoplay policy can block remote audio until a user gesture.
@@ -218,6 +224,9 @@ function teardownRoom() {
   $('remoteVideo').srcObject = null;
   $('localVideo').srcObject = null;
   $('feed').replaceChildren();
+  clearTimeout(syncTimer);
+  transcript.clear();
+  $('transcript').replaceChildren();
   agentReady(false);
   micMuted = false;
   $('muteBtn').textContent = 'Mute mic';
@@ -229,6 +238,64 @@ function resetToPicker() {
   $('room').hidden = true;
   $('searching').hidden = true;
   $('picker').hidden = false;
+}
+
+// ---------------------------------------------------------------- transcript
+// Same rules as debate-mobile/src/api/transcript.ts, minus the validation.
+const transcript = new Map(); // seq -> segment
+let syncTimer = null;
+
+function onTranscriptMessage(msg) {
+  if (msg.type === 'segment') addSegment(msg);
+  else if (msg.type === 'segment_batch' && Array.isArray(msg.segments)) {
+    clearTimeout(syncTimer);
+    msg.segments.forEach(addSegment);
+  } else return;
+  renderTranscript();
+}
+
+function addSegment(seg) {
+  const existing = transcript.get(seg.seq);
+  if (existing?.final) return;
+  const sameSpeaker = [...transcript.values()].filter((s) => s.stance === seg.stance);
+  // Interims are lossy and unordered: drop stale ones.
+  if (!seg.final && (existing?.end_ms > seg.end_ms || sameSpeaker.some((s) => s.seq > seg.seq))) {
+    return;
+  }
+  // An older interim from this speaker that never got a final was abandoned.
+  for (const s of sameSpeaker) if (!s.final && s.seq < seg.seq) transcript.delete(s.seq);
+  transcript.set(seg.seq, seg);
+}
+
+function renderTranscript() {
+  const box = $('transcript');
+  const following = box.scrollHeight - box.clientHeight - box.scrollTop < 24;
+  const lines = [...transcript.values()].sort((a, b) => a.seq - b.seq);
+  box.replaceChildren(...lines.map((seg) => {
+    const line = document.createElement('div');
+    if (!seg.final) line.className = 'interim';
+    const who = document.createElement('strong');
+    who.className = seg.stance === 'pro' ? 'pro' : 'con';
+    who.textContent = seg.stance === match.your_stance ? 'You' : 'Opponent';
+    line.append(who, ` ${seg.text}`);
+    return line;
+  }));
+  if (following) box.scrollTop = box.scrollHeight;
+}
+
+// A sync sent the moment we connect can be lost before the data channel is up,
+// so ask again until the agent answers (it answers every sync it gets).
+function requestTranscriptSync(attempts = 5) {
+  clearTimeout(syncTimer);
+  if (!room || attempts === 0) return;
+  syncTimer = setTimeout(() => requestTranscriptSync(attempts - 1), 2000);
+  // Last seq before the first gap: finals can arrive out of order.
+  let afterSeq = 0;
+  while (transcript.get(afterSeq + 1)?.final) afterSeq += 1;
+  room.localParticipant.publishData(
+    new TextEncoder().encode(JSON.stringify({ type: 'transcript_sync', after_seq: afterSeq })),
+    { reliable: true, topic: TRANSCRIPT_TOPIC },
+  ).catch(() => { /* retried above */ });
 }
 
 // ---------------------------------------------------------------- fact check

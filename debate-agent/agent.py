@@ -2,12 +2,14 @@
 
 Joins every new room as hidden participant "fc-agent" (debate-mobile filters
 this identity out of the UI), transcribes both debaters with Deepgram, and
-publishes verdicts on the "fact_check" data topic. Run: python agent.py dev
+publishes verdicts on the "fact_check" data topic and the live transcript on
+"transcript". Run: python agent.py dev
 """
 
 import asyncio
 import json
 import os
+import time
 
 from dotenv import load_dotenv
 
@@ -24,13 +26,19 @@ from livekit.agents import (
     WorkerPermissions,
     cli,
 )
-from livekit.agents import stt as agents_stt
 from livekit.plugins import deepgram
 
 from config import (
     DRAIN_TIMEOUT_SECONDS,
     IO_DRAIN_TIMEOUT_SECONDS,
     AgentConfig,
+)
+from live_transcript import (
+    AudioClock,
+    TranscriptFeed,
+    TranscriptFlusher,
+    elapsed_since_first_join_ms,
+    run_stt_events,
 )
 from logging_config import configure_logging
 from moderation.config import ModerationConfig
@@ -51,6 +59,7 @@ logger = structlog.get_logger("debate-agent")
 
 AGENT_IDENTITY = "fc-agent"
 DATA_TOPIC = "fact_check"
+TRANSCRIPT_TOPIC = "transcript"
 STT_SAMPLE_RATE = 16000
 
 
@@ -68,6 +77,8 @@ async def entrypoint(ctx: JobContext) -> None:
         else AutoSubscribe.AUDIO_ONLY
     )
 
+    joined_at = time.monotonic()
+
     meta = parse_room_metadata(ctx.room.metadata, room_name=ctx.room.name)
     structlog.contextvars.bind_contextvars(room=ctx.room.name, match_id=meta.match_id)
     logger.info(
@@ -81,7 +92,7 @@ async def entrypoint(ctx: JobContext) -> None:
     redis_client = aioredis.from_url(
         os.getenv("REDIS_URL", "redis://localhost:6379/0"), decode_responses=True
     )
-    provider = get_provider()  # LLM_PROVIDER env: gemini (default) | anthropic
+    provider = get_provider()  # LLM_PROVIDER env: anthropic (default) | gemini | grok
     logger.info(
         "llm_provider_selected",
         provider=provider.name,
@@ -94,6 +105,28 @@ async def entrypoint(ctx: JobContext) -> None:
             json.dumps(payload).encode("utf-8"), reliable=True, topic=DATA_TOPIC
         )
 
+    async def send_transcript(payload: dict, *, reliable: bool, to: "str | None") -> None:
+        await ctx.room.local_participant.publish_data(
+            json.dumps(payload).encode("utf-8"),
+            reliable=reliable,
+            topic=TRANSCRIPT_TOPIC,
+            destination_identities=[to] if to else [],
+        )
+
+    # Deliveries that finish on their own (moderation and verdict POSTs,
+    # data-channel publishes, the transcript flusher once closed): these get a
+    # bounded window to land before the clients close under them.
+    io_tasks: "set[asyncio.Task]" = set()
+
+    def spawn_io(coro) -> None:
+        task = asyncio.create_task(coro)
+        io_tasks.add(task)
+        task.add_done_callback(io_tasks.discard)
+
+    internal_client = InternalModerationClient(
+        mod_config.internal_api_url, mod_config.internal_api_key
+    )
+
     transcript = RollingTranscript()
     session = DebateSession(
         meta,
@@ -102,11 +135,11 @@ async def entrypoint(ctx: JobContext) -> None:
         transcript=transcript,
         mirror=TranscriptMirror(redis_client, meta.match_id),
         publish=publish,
+        on_verdict=lambda record: spawn_io(
+            internal_client.post_fact_check(meta.match_id, record)
+        ),
     )
 
-    internal_client = InternalModerationClient(
-        mod_config.internal_api_url, mod_config.internal_api_key
-    )
     moderator = Moderator(
         match_id=meta.match_id,
         provider=provider,
@@ -125,21 +158,37 @@ async def entrypoint(ctx: JobContext) -> None:
         logger.warning("moderation_test_phrase_active", hint="unset MODERATION_TEST_PHRASE in production")
 
     # Constructing the STT validates DEEPGRAM_API_KEY; streams start per track.
-    stt_impl = deepgram.STT(sample_rate=STT_SAMPLE_RATE)
+    # no_delay keeps smart_format from holding results back.
+    stt_impl = deepgram.STT(
+        sample_rate=STT_SAMPLE_RATE,
+        interim_results=True,
+        punctuate=True,
+        smart_format=True,
+        no_delay=True,
+    )
+
+    base_ms = await elapsed_since_first_join_ms(redis_client, meta.match_id)
+
+    def now_ms() -> float:
+        return base_ms + (time.monotonic() - joined_at) * 1000
+
+    flusher = TranscriptFlusher(
+        lambda segments: internal_client.post_transcript(meta.match_id, segments)
+    )
+    # After a restart, skip well past every seq the first run can have used
+    # (it would need ten segments a second to get this far).
+    feed = TranscriptFeed(
+        send_transcript, on_final=flusher.add, first_seq=1 + base_ms // 100
+    )
 
     # Long-lived per-track loops: they never finish on their own, so shutdown
     # cancels them outright.
     stream_tasks: "list[asyncio.Task]" = []
-    # Short-lived deliveries (moderation POSTs, data-channel publishes): these
-    # get a bounded window to land before the clients close under them.
-    io_tasks: "set[asyncio.Task]" = set()
     transcribing_sids: "set[str]" = set()
     moderating_sids: "set[str]" = set()
 
-    def spawn_io(coro) -> None:
-        task = asyncio.create_task(coro)
-        io_tasks.add(task)
-        task.add_done_callback(io_tasks.discard)
+    stream_tasks.append(asyncio.create_task(feed.run()))
+    spawn_io(flusher.run())
 
     async def transcribe_track(track: rtc.Track, participant: rtc.RemoteParticipant) -> None:
         stance = stance_of(participant.identity, participant.name, meta)
@@ -153,22 +202,30 @@ async def entrypoint(ctx: JobContext) -> None:
         logger.info("transcribing_track", identity=participant.identity, stance=stance)
         stt_stream = stt_impl.stream()
         audio = rtc.AudioStream(track, sample_rate=STT_SAMPLE_RATE, num_channels=1)
+        clock = AudioClock(now_ms)
 
         async def pump() -> None:
             async for frame_event in audio:
+                clock.on_frame(frame_event.frame.duration)
                 stt_stream.push_frame(frame_event.frame)
             stt_stream.end_input()
 
+        async def handle_final(text: str) -> None:
+            logger.info("final_segment", stance=stance, chars=len(text))
+            await session.on_final_segment(stance, text)
+            # Fire-and-forget: moderation never delays fact-checking.
+            spawn_io(moderator.on_final_segment(stance, text))
+
         pump_task = asyncio.create_task(pump())
         try:
-            async for event in stt_stream:
-                if event.type == agents_stt.SpeechEventType.FINAL_TRANSCRIPT:
-                    text = event.alternatives[0].text.strip() if event.alternatives else ""
-                    if text:
-                        logger.info("final_segment", stance=stance, chars=len(text))
-                        await session.on_final_segment(stance, text)
-                        # Fire-and-forget: moderation never delays fact-checking.
-                        spawn_io(moderator.on_final_segment(stance, text))
+            await run_stt_events(
+                stt_stream,
+                source=track.sid,
+                stance=stance,
+                feed=feed,
+                clock=clock,
+                handle_final=handle_final,
+            )
         finally:
             pump_task.cancel()
             await stt_stream.aclose()
@@ -230,13 +287,18 @@ async def entrypoint(ctx: JobContext) -> None:
 
     @ctx.room.on("data_received")
     def on_data_received(packet: rtc.DataPacket) -> None:
-        if packet.topic != DATA_TOPIC or packet.participant is None:
+        if packet.topic not in (DATA_TOPIC, TRANSCRIPT_TOPIC) or packet.participant is None:
             return
         try:
             message = json.loads(packet.data)
         except (json.JSONDecodeError, UnicodeDecodeError):
             return
-        if isinstance(message, dict) and message.get("type") == "fact_check_request":
+        if not isinstance(message, dict):
+            return
+        if packet.topic == TRANSCRIPT_TOPIC:
+            if message.get("type") == "transcript_sync":
+                feed.on_sync(packet.participant.identity, message)
+        elif message.get("type") == "fact_check_request":
             logger.info("fact_check_request", requester=packet.participant.identity)
             spawn_io(
                 session.handle_fact_check_request(
@@ -259,25 +321,29 @@ async def entrypoint(ctx: JobContext) -> None:
         """Job shutdown (SIGTERM drain, room close, or a normal end).
 
         Order matters: the per-track loops are cancelled first because they
-        never finish on their own, then in-flight moderation POSTs and
-        data-channel publishes get a bounded window to land — otherwise
+        never finish on their own, then the last transcript flush, in-flight
+        internal POSTs and data-channel publishes get a bounded window to land — otherwise
         closing the HTTP client would cancel a severe moderation event that
         debate-api needs in order to terminate the match.
         """
         for task in stream_tasks:
             task.cancel()
 
-        pending = set(io_tasks)
-        if pending:
-            _, unfinished = await asyncio.wait(pending, timeout=IO_DRAIN_TIMEOUT_SECONDS)
-            if unfinished:
-                logger.warning(
-                    "shutdown_io_drain_incomplete",
-                    pending=len(unfinished),
-                    timeout_s=IO_DRAIN_TIMEOUT_SECONDS,
-                )
-                for task in unfinished:
-                    task.cancel()
+        flusher.close()
+
+        # Re-read io_tasks each round: a fact-check that finishes while
+        # draining spawns the POST that stores its verdict.
+        deadline = time.monotonic() + IO_DRAIN_TIMEOUT_SECONDS
+        while io_tasks and (remaining := deadline - time.monotonic()) > 0:
+            await asyncio.wait(set(io_tasks), timeout=remaining)
+        if io_tasks:
+            logger.warning(
+                "shutdown_io_drain_incomplete",
+                pending=len(io_tasks),
+                timeout_s=IO_DRAIN_TIMEOUT_SECONDS,
+            )
+            for task in io_tasks:
+                task.cancel()
 
         await asyncio.gather(*stream_tasks, *io_tasks, return_exceptions=True)
         await internal_client.aclose()

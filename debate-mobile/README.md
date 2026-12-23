@@ -2,8 +2,8 @@
 
 Expo (React Native + TypeScript) client for the debate app: pick a contested
 topic and a stance, get matched with a stranger who disagrees, debate over
-live video with LiveKit. Backend contract lives in
-[debate-api](../debate-api); local infra in [debate-infra](../debate-infra).
+live video with LiveKit. Wire contracts live in
+[contracts/](../contracts); the backend is [debate-api](../debate-api); local infra in [debate-infra](../debate-infra).
 
 **Expo Go does not work for this app.** LiveKit needs native WebRTC modules,
 so it runs in a custom dev client — `npx expo run:ios` / `run:android` builds
@@ -72,12 +72,14 @@ Two things to know before the first build:
    `livekit_url` + `livekit_token` from the server (never hardcoded). Remote
    video full-bleed, local preview PiP, mic/cam toggles, Report, End
    (`POST /matches/{id}/end` → Home), Next (end + requeue with the same
-   selection). "Opponent left" overlay when the peer disconnects.
+   selection). A live transcript panel captions both speakers ("You" / "Opponent").
+   "Opponent left" overlay when the peer disconnects.
 
 ## Safety & moderation
 
-Client side of debate-api's moderation contract. All of it is JS-only — no new
-native modules, so it ships without a rebuild.
+Client side of debate-api's moderation endpoints
+([contracts/rest.md](../contracts/rest.md)). All of it is JS-only — no new native
+modules, so it ships without a rebuild.
 
 - **Community guidelines** — shown once immediately after the age gate with an
   Accept button; acceptance persists in SecureStore
@@ -134,13 +136,13 @@ Networking rules (this trips everyone up):
 
 When [debate-agent](../debate-agent) is running, it joins every match as the
 hidden participant `fc-agent` and talks JSON over the LiveKit data channel
-(topic `fact_check`). The Room screen:
+([contracts/data-channel.md](../contracts/data-channel.md)). The Room screen:
 
 - shows a **Fact-checker chip** in the header — "connecting…" until the
   agent's `agent_ready`, then "active"; "unavailable" if nothing arrives
   within 10s. Debates work fine with no agent running.
 - enables the **Fact check** button only while the agent is active and no
-  request is in flight; a tap publishes `{"type":"fact_check_request"}`, shows
+  request is in flight; a tap sends a request, shows
   "Checking their last 30s…" on `fact_check_status`, and applies a visible
   10s cooldown after each verdict/error (the server enforces the same).
 - collects **verdict cards** in a bottom sheet (newest first): claim,
@@ -154,6 +156,14 @@ A dead agent has no push signal (hidden participants emit no leave events),
 so an unanswered request (15s) marks the agent unavailable and disables the
 button — video is unaffected. Contract types and the defensive parser live in
 `src/api/fact-check.ts`; the lifecycle is `src/hooks/use-fact-check.ts`.
+
+## Live transcript
+
+The agent also publishes captions for both speakers on the `transcript` topic
+([contracts/data-channel.md](../contracts/data-channel.md)). `src/api/transcript.ts` holds
+the parser and the merge rules, `src/hooks/use-transcript.ts` the subscription and
+catch-up after a reconnect, `src/components/transcript.tsx` the panel. It hides while the
+verdict sheet is open. `npm test` covers the parser and merge rules.
 
 ## Where things live
 

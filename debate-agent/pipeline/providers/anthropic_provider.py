@@ -1,12 +1,14 @@
-"""Anthropic provider — the original implementation, moved here unchanged.
+"""Anthropic provider (default).
 
-Claim extraction on claude-haiku-4-5-20251001, verification on
-claude-sonnet-4-6 with the web_search server tool, and the shared strict-JSON
-parse -> one re-ask -> PipelineError flow from pipeline.llm_json.
+Claim extraction on ANTHROPIC_EXTRACTION_MODEL, verification on
+ANTHROPIC_VERIFICATION_MODEL with the web_search server tool, and the shared
+strict-JSON parse -> one re-ask -> PipelineError flow from pipeline.llm_json.
+A model id that 404s is surfaced as an error, never substituted.
 """
 
 import asyncio
 import base64
+import os
 
 import anthropic
 import structlog
@@ -18,15 +20,30 @@ from pipeline.llm_json import (
 )
 from pipeline.models import PipelineError, Verdict
 from pipeline.providers.base import LLMProvider
+from pipeline.providers.prompts import VERIFICATION_SYSTEM
 
 logger = structlog.get_logger(__name__)
 
-EXTRACTION_MODEL = "claude-haiku-4-5-20251001"
-VERIFICATION_MODEL = "claude-sonnet-4-6"
+DEFAULT_EXTRACTION_MODEL = "claude-haiku-5-5"
+DEFAULT_VERIFICATION_MODEL = "claude-sonnet-5-6"
 MAX_CLAIMS = 2
 VERIFY_TIMEOUT_SECONDS = 25.0
 
-WEB_SEARCH_TOOL = {"type": "web_search_20250305", "name": "web_search", "max_uses": 3}
+# Current models think by default and thinking counts toward max_tokens, so these
+# leave headroom above the short JSON answer. Unused headroom costs nothing.
+EXTRACTION_MAX_TOKENS = 2000
+VERIFICATION_MAX_TOKENS = 4000
+
+# "direct" turns off the dynamic filtering (search run from inside code
+# execution) that this tool version enables by default: for a single claim it
+# was slower and read more tokens, and models without programmatic tool calling
+# reject it, which would break the env-configurable model id.
+WEB_SEARCH_TOOL = {
+    "type": "web_search_20260318",
+    "name": "web_search",
+    "max_uses": 3,
+    "allowed_callers": ["direct"],
+}
 
 EXTRACTION_SYSTEM = """You extract checkable factual claims from live political-debate transcripts.
 
@@ -42,31 +59,8 @@ Rules:
 - Prefer the most consequential, most checkable claims in the window.
 - Output the JSON object only — no prose, no code fences."""
 
-VERIFICATION_SYSTEM = """You are a neutral, nonpartisan fact-checker for live political debates.
-
-Verify the single claim you are given. Use web search when the claim involves facts,
-statistics, or events you should confirm; prefer primary and independent sources
-(government statistics, peer-reviewed research, official records, established wire
-services) over partisan or advocacy sources.
-
-Be liberal with "unverifiable": contested framing, value judgments, predictions,
-cherry-picked or ambiguous statistics, and claims with thin or conflicting evidence
-should be "unverifiable" rather than forced into true/false.
-
-Verdict meanings:
-- "true": the claim is accurate as stated.
-- "false": the claim is contradicted by reliable evidence.
-- "misleading": contains a kernel of truth but omits context that changes the picture.
-- "unverifiable": cannot be responsibly settled (see above).
-
-After your research, output STRICT JSON only — no prose before or after:
-{"verdict":"true"|"false"|"misleading"|"unverifiable",
- "confidence":"high"|"medium"|"low",
- "summary":"<1-2 sentences, neutral tone>",
- "sources":[{"title":"...","url":"..."}]}
-
-Sources: at most 3, taken only from search results you actually relied on.
-Use an empty list when you did not rely on any source (e.g. unverifiable)."""
+# VERIFICATION_SYSTEM is shared across providers (held constant for the evals) —
+# see pipeline/providers/prompts.py.
 
 
 def _validate_extraction(data: dict) -> dict:
@@ -77,16 +71,18 @@ def _validate_extraction(data: dict) -> dict:
     return {"claims": cleaned[:MAX_CLAIMS]}
 
 
-async def extract_claims(client, topic: str, window_text: str) -> "tuple[list[str], dict]":
+async def extract_claims(
+    client, topic: str, window_text: str, *, model: str = DEFAULT_EXTRACTION_MODEL
+) -> "tuple[list[str], dict]":
     """Returns (claims, usage). Raises PipelineError on unusable model output."""
     prompt = f"Debate topic: {topic}\n\nTranscript window (one speaker):\n{window_text}"
     try:
         data, usage = await request_strict_json(
             client,
-            model=EXTRACTION_MODEL,
+            model=model,
             system=EXTRACTION_SYSTEM,
             messages=[{"role": "user", "content": prompt}],
-            max_tokens=500,
+            max_tokens=EXTRACTION_MAX_TOKENS,
             validate=_validate_extraction,
         )
     except MalformedResponseError as exc:
@@ -95,8 +91,8 @@ async def extract_claims(client, topic: str, window_text: str) -> "tuple[list[st
         # Do not silently substitute a different model tier.
         logger.error(
             "extraction_model_not_found",
-            model=EXTRACTION_MODEL,
-            hint="model id 404 — check docs.claude.com for current model ids",
+            model=model,
+            hint="model id 404 — check platform.claude.com/docs for current model ids",
         )
         raise PipelineError("Fact-checking is temporarily misconfigured.") from exc
     except anthropic.APIError as exc:
@@ -105,13 +101,13 @@ async def extract_claims(client, topic: str, window_text: str) -> "tuple[list[st
     return data["claims"], usage
 
 
-async def _verify_once(client, topic: str, claim: str) -> "tuple[Verdict, dict]":
+async def _verify_once(client, topic: str, claim: str, model: str) -> "tuple[Verdict, dict]":
     data, usage = await request_strict_json(
         client,
-        model=VERIFICATION_MODEL,
+        model=model,
         system=VERIFICATION_SYSTEM,
         messages=[{"role": "user", "content": f"Debate topic: {topic}\n\nClaim to verify: {claim}"}],
-        max_tokens=1000,
+        max_tokens=VERIFICATION_MAX_TOKENS,
         tools=[WEB_SEARCH_TOOL],
         validate=validate_verdict_payload,
     )
@@ -128,19 +124,26 @@ async def _verify_once(client, topic: str, claim: str) -> "tuple[Verdict, dict]"
 
 
 async def verify_claim(
-    client, topic: str, claim: str, *, timeout: float = VERIFY_TIMEOUT_SECONDS
+    client,
+    topic: str,
+    claim: str,
+    *,
+    model: str = DEFAULT_VERIFICATION_MODEL,
+    timeout: float = VERIFY_TIMEOUT_SECONDS,
 ) -> "tuple[Verdict, dict]":
     """25s timeout, one retry, then PipelineError (surfaces as fact_check_error)."""
     last_error: "Exception | None" = None
     for attempt in (1, 2):
         try:
-            return await asyncio.wait_for(_verify_once(client, topic, claim), timeout=timeout)
+            return await asyncio.wait_for(
+                _verify_once(client, topic, claim, model), timeout=timeout
+            )
         except anthropic.NotFoundError as exc:
             # Do not silently substitute a different model tier.
             logger.error(
                 "verification_model_not_found",
-                model=VERIFICATION_MODEL,
-                hint="model id 404 — check docs.claude.com for current model ids",
+                model=model,
+                hint="model id 404 — check platform.claude.com/docs for current model ids",
             )
             raise PipelineError("Fact-checking is temporarily misconfigured.") from exc
         except MalformedResponseError as exc:
@@ -153,17 +156,34 @@ async def verify_claim(
 
 class AnthropicProvider(LLMProvider):
     name = "anthropic"
-    extraction_model = EXTRACTION_MODEL
-    verification_model = VERIFICATION_MODEL
 
-    def __init__(self, client=None):
-        self._client = client or anthropic.AsyncAnthropic()
+    def __init__(self, client=None, api_key: "str | None" = None):
+        self.extraction_model = (
+            os.getenv("ANTHROPIC_EXTRACTION_MODEL") or DEFAULT_EXTRACTION_MODEL
+        )
+        self.verification_model = (
+            os.getenv("ANTHROPIC_VERIFICATION_MODEL") or DEFAULT_VERIFICATION_MODEL
+        )
+        if client is not None:
+            self._client = client
+        else:
+            # Fail at startup: without a key the SDK only complains on the first
+            # request, with an error the pipeline doesn't expect.
+            key = api_key or os.getenv("ANTHROPIC_API_KEY")
+            if not key:
+                raise RuntimeError(
+                    "ANTHROPIC_API_KEY is not set — create one at "
+                    "https://platform.claude.com (or set LLM_PROVIDER=gemini)"
+                )
+            self._client = anthropic.AsyncAnthropic(api_key=key)
 
     async def extract_claims(self, topic: str, window_text: str) -> "tuple[list[str], dict]":
-        return await extract_claims(self._client, topic, window_text)
+        return await extract_claims(
+            self._client, topic, window_text, model=self.extraction_model
+        )
 
     async def verify_claim(self, topic: str, claim: str) -> "tuple[Verdict, dict]":
-        return await verify_claim(self._client, topic, claim)
+        return await verify_claim(self._client, topic, claim, model=self.verification_model)
 
     async def complete_json(
         self,
@@ -173,7 +193,7 @@ class AnthropicProvider(LLMProvider):
         image_bytes: "bytes | None" = None,
         image_mime: str = "image/jpeg",
         model: "str | None" = None,
-        max_tokens: int = 1000,
+        max_tokens: int = EXTRACTION_MAX_TOKENS,
     ) -> "tuple[dict, dict]":
         content: "list | str"
         if image_bytes is not None:
@@ -193,7 +213,7 @@ class AnthropicProvider(LLMProvider):
         try:
             return await request_strict_json(
                 self._client,
-                model=model or EXTRACTION_MODEL,
+                model=model or self.extraction_model,
                 system=system,
                 messages=[{"role": "user", "content": content}],
                 max_tokens=max_tokens,

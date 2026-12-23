@@ -1,4 +1,4 @@
-"""Provider selection: LLM_PROVIDER env var, default "gemini".
+"""Provider selection: LLM_PROVIDER env var, default "anthropic".
 
 Imports are lazy so selecting one provider never requires the other
 provider's SDK or API key.
@@ -10,7 +10,7 @@ from pipeline.providers.base import LLMProvider
 
 
 def get_provider(name: "str | None" = None) -> LLMProvider:
-    resolved = (name or os.getenv("LLM_PROVIDER", "gemini")).strip().lower()
+    resolved = (name or os.getenv("LLM_PROVIDER") or "anthropic").strip().lower()
     if resolved == "gemini":
         from pipeline.providers.gemini_provider import GeminiProvider
 
@@ -19,4 +19,10 @@ def get_provider(name: "str | None" = None) -> LLMProvider:
         from pipeline.providers.anthropic_provider import AnthropicProvider
 
         return AnthropicProvider()
-    raise ValueError(f"unknown LLM_PROVIDER {resolved!r} — expected 'gemini' or 'anthropic'")
+    if resolved == "grok":
+        from pipeline.providers.grok_provider import GrokProvider
+
+        return GrokProvider()
+    raise ValueError(
+        f"unknown LLM_PROVIDER {resolved!r} — expected 'anthropic', 'gemini', or 'grok'"
+    )
