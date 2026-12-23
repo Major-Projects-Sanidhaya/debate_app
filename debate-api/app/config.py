@@ -74,6 +74,10 @@ def normalize_postgres_url(url: str) -> str:
     return urlunsplit((scheme, split.netloc, split.path, urlencode(kept), split.fragment))
 
 
+def _split(value: str) -> list[str]:
+    return [part.strip() for part in value.split(",") if part.strip()]
+
+
 class Settings(BaseSettings):
     """Dev-friendly defaults matching debate-infra; override everything in prod."""
 
@@ -103,6 +107,15 @@ class Settings(BaseSettings):
     analysis_daily_limit: int = Field(default=5, ge=0)  # per user, UTC day
     transcript_retention_days: int = Field(default=90, ge=1)
 
+    # Optional sign-in. A provider without client ids is off (503). The client ids
+    # are comma-separated: every one an app or site of ours signs in with.
+    apple_client_ids: str = ""
+    google_client_ids: str = ""
+    # Sign in with Apple key, to revoke the sign-in when an account is deleted.
+    apple_team_id: str = ""
+    apple_key_id: str = ""
+    apple_private_key: str = ""  # contents of the .p8 file; \n for newlines is fine
+
     @field_validator("postgres_url")
     @classmethod
     def _normalize_postgres_url(cls, value: str) -> str:
@@ -114,7 +127,15 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+        return _split(self.cors_origins)
+
+    @property
+    def apple_client_id_list(self) -> list[str]:
+        return _split(self.apple_client_ids)
+
+    @property
+    def google_client_id_list(self) -> list[str]:
+        return _split(self.google_client_ids)
 
     def production_problems(self) -> list[str]:
         """Config that must never reach production. Empty list == good to go."""
@@ -148,6 +169,14 @@ class Settings(BaseSettings):
             problems.append(
                 "INTERNAL_API_KEY is not set (debate-agent's moderation events would "
                 "be unauthenticated) — generate one with: openssl rand -hex 32"
+            )
+
+        if self.apple_client_id_list and not (
+            self.apple_team_id and self.apple_key_id and self.apple_private_key
+        ):
+            problems.append(
+                "APPLE_CLIENT_IDS is set without APPLE_TEAM_ID, APPLE_KEY_ID and "
+                "APPLE_PRIVATE_KEY — deleting an account could not revoke its Apple sign-in"
             )
 
         return problems

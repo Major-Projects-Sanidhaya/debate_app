@@ -27,7 +27,88 @@ Idempotent per `device_id`: the same device always gets the same `user_id`, with
 fresh token and still a 201. Clients send a UUID, but the server does not require one.
 
 - 403 `must be over 18` when `over_18` is false
-- 403 `account_suspended` when the device's user is banned
+- 403 `account_suspended` when the device's user is banned, or belonged to a banned account
+  that was deleted
+
+The device id is a credential: whoever has it can act as the user. Send it only in the body
+of these `/auth` endpoints, and never log it.
+
+## Accounts
+
+Signing in is optional. Every device starts as a guest, a user without a sign-in. Signing in
+links Apple or Google to that user; the `user_id`, history and blocks stay. A user has any
+number of devices and at most one sign-in per provider. Names and email addresses are neither
+needed nor stored.
+
+### `GET /me` (authed)
+
+→ `200 {"user_id": "<uuid>", "providers": ["apple", "google"]}`. `providers` is empty for a
+guest.
+
+### `POST /auth/sign-in` (authed)
+
+```json
+{
+  "provider": "apple",
+  "id_token": "<the provider's ID token>",
+  "nonce": "<string, <=255 chars>",
+  "authorization_code": "<string>",
+  "redirect_uri": "<string>"
+}
+```
+
+→ `200 {"token": "<jwt>", "user_id": "<uuid>"}`. Use both from now on: the user may be another
+one than before.
+
+- The sign-in is new: it is linked to the caller.
+- It is already the caller's: nothing changes.
+- It belongs to another user and the caller is a guest: the guest's history, blocks, reports
+  and devices move into that account. The guest's `user_id` and tokens stop working (401
+  `unknown user`; `POST /auth/device` then returns the account).
+
+`provider`: `apple` | `google`. The rest is optional except as noted:
+
+- `nonce`: required for Apple. Give the provider the lowercase hex SHA-256 of a random string,
+  and send the string here. For Google, required if the ID token has a nonce.
+- `authorization_code`: Apple's. Send it, or deleting the account can't revoke the sign-in.
+- `redirect_uri`: only for Apple on the web, the one used to get the code.
+
+Errors:
+
+- 400 `sign-in could not be verified`
+- 403 `that account is suspended`: the other account, not the caller
+- 409 `that sign-in belongs to another account`: the caller has a sign-in already, and accounts
+  are never merged
+- 409 `this account already has another sign-in of this kind`
+- 503 `sign-in is not available`: the provider is not configured or can't be reached
+
+### `POST /auth/sign-out`
+
+```json
+{"device_id": "<string, 1-255 chars>"}
+```
+
+No token needed. → 204, idempotent. The device no longer belongs to the account, so the next
+`POST /auth/device` with this id makes a new guest. Tokens already issued work until they
+expire: discard them.
+
+- 409 `not signed in`: a guest would lose their history
+- 403 `account_suspended`
+
+### `POST /auth/delete-account`
+
+Same body as sign-out, no token needed, so that guests and suspended users can use it too.
+→ 204, idempotent. Cannot be undone.
+
+- Erased: devices, sign-ins (Apple's is revoked), blocks, and the transcript, verdicts and
+  analysis of every debate the user took part in, **for the opponent too**.
+- Kept, under a `user_id` that belongs to no one: when and on which topic they debated whom,
+  reports without the details they wrote, and moderation events without the excerpt, except
+  in category `minor_safety`.
+- If the user is banned, also a keyed hash of each device id and sign-in, so the ban stays.
+
+All their tokens stop working at once (401 `unknown user`). A client should then discard its
+device id too, unless it is suspended.
 
 ## `GET /topics` (authed)
 
@@ -79,8 +160,8 @@ All five endpoints are authed and answer
 - 403 `not a participant of this match`
 
 **Lifetime:** transcript, verdicts and analysis are hard-deleted once both participants have
-removed the match, or `TRANSCRIPT_RETENTION_DAYS` (default 90) after it ended, checked
-hourly. That includes matches moderation ended. Reports and moderation events are kept.
+removed the match or either deletes their account, or `TRANSCRIPT_RETENTION_DAYS` (default 90)
+after it ended, checked hourly. That includes matches moderation ended. Reports and moderation events are kept.
 
 ### `GET /me/debates` (authed)
 

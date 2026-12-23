@@ -53,7 +53,8 @@ export default function HistoryScreen() {
       <Text style={styles.heading}>History</Text>
       <Text style={styles.hint}>
         Transcripts of your debates. Your opponent has the same ones. Removing one here removes it
-        for you only; it is deleted for good once you both remove it, or after 90 days.
+        for you only; it is deleted for good once you both remove it, when either of you deletes
+        their account, or after 90 days.
       </Text>
       <FlatList
         style={styles.list}

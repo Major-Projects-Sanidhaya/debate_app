@@ -45,7 +45,7 @@ async def get_current_user(
     if user_id is None:
         raise HTTPException(status_code=401, detail="invalid or expired token")
     user = await session.scalar(select(User).where(User.id == user_id))
-    if user is None:
+    if user is None or not user.active:
         raise HTTPException(status_code=401, detail="unknown user")
     if user.banned:
         raise HTTPException(status_code=403, detail="account_suspended")

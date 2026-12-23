@@ -33,7 +33,11 @@ const RULES: { title: string; body: string }[] = [
   },
   {
     title: 'How to delete a debate',
-    body: 'From Home, open “Your debate history”, pick the debate and tap Delete. That removes it from your history only; your opponent keeps their copy until they delete it too. The transcript, fact checks and analysis are erased for good once you have both deleted them, or after 90 days. Reports and short excerpts flagged by safety screening are kept.',
+    body: 'From Home, open “Your debate history”, pick the debate and tap Delete. That removes it from your history only; your opponent keeps their copy until they delete it too. The transcript, fact checks and analysis are erased for good once you have both deleted them, when either of you deletes their account, or after 90 days. Reports and short excerpts flagged by safety screening are kept.',
+  },
+  {
+    title: 'How to delete your account',
+    body: 'From Home, open “Account” and tap Delete account. It works whether or not you signed in, and erases every debate you took part in for your opponents too.',
   },
   {
     title: 'Breaking these rules gets you banned',

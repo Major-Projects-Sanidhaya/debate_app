@@ -6,7 +6,7 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from tests.conftest import auth_device
+from tests.conftest import auth_device, run_sql
 from tests.test_moderation import INTERNAL_KEY, insert_match
 
 KEY = {"X-Internal-Key": INTERNAL_KEY}
@@ -192,8 +192,28 @@ def test_migration_downgrades_and_upgrades(migrated):
 
     cfg = Config(str(REPO_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(REPO_ROOT / "alembic"))
+    command.downgrade(cfg, "0005")
     command.downgrade(cfg, "0004")
     command.downgrade(cfg, "0003")
     command.downgrade(cfg, "0002")
     command.upgrade(cfg, "head")
     assert rows(migrated, "SELECT count(*) FROM transcript_segments", {}) == [(0,)]
+
+
+def test_accounts_migration_keeps_devices(migrated):
+    from alembic.config import Config
+
+    from alembic import command
+    from tests.conftest import REPO_ROOT
+
+    cfg = Config(str(REPO_ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(REPO_ROOT / "alembic"))
+    run_sql(migrated, "TRUNCATE users CASCADE")
+    command.downgrade(cfg, "0005")
+    run_sql(migrated, "INSERT INTO users (id, device_id) VALUES (gen_random_uuid(), 'd1')")
+    command.upgrade(cfg, "head")
+    joined = "SELECT device_id FROM user_devices d JOIN users u ON u.id = d.user_id"
+    assert rows(migrated, joined, {}) == [("d1",)]
+    command.downgrade(cfg, "0005")
+    assert rows(migrated, "SELECT device_id FROM users", {}) == [("d1",)]
+    command.upgrade(cfg, "head")

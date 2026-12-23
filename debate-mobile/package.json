@@ -9,7 +9,9 @@
     "@livekit/react-native": "^2.11.1",
     "@livekit/react-native-expo-plugin": "^1.0.2",
     "@livekit/react-native-webrtc": "^144.1.1",
+    "@react-native-google-signin/google-signin": "^17.0.0",
     "expo": "~57.0.7",
+    "expo-apple-authentication": "~57.0.2",
     "expo-camera": "~57.0.3",
     "expo-constants": "~57.0.3",
     "expo-crypto": "~57.0.1",
@@ -48,7 +50,7 @@
     "ios": "expo run:ios",
     "web": "expo start --web",
     "lint": "expo lint",
-    "test": "node --test tests/transcript.test.cjs tests/fact-check.test.cjs tests/history.test.cjs"
+    "test": "node --test tests/transcript.test.cjs tests/fact-check.test.cjs tests/history.test.cjs tests/account.test.cjs"
   },
   "private": true
 }

@@ -123,7 +123,7 @@ export default function DebateScreen() {
     Alert.alert(
       'Delete from your history?',
       'It disappears for you now and cannot be brought back. Your opponent keeps their copy ' +
-        'until they delete it too, or for 90 days.',
+        'until they delete it too or either of you deletes your account, or for 90 days.',
       [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Delete', style: 'destructive', onPress: () => void remove() },

@@ -57,6 +57,9 @@ variables you'll reference in step 3.
    | `INTERNAL_API_KEY` | generate — see below |
    | `CORS_ORIGINS` | `*` for now (see step 7) |
    | `ANTHROPIC_API_KEY` | from [platform.claude.com](https://platform.claude.com); without it the fallacy check is off |
+   | `APPLE_CLIENT_IDS` | your iOS bundle id; without it Sign in with Apple is off |
+   | `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY` | required with `APPLE_CLIENT_IDS`: developer.apple.com → Keys → a key with Sign in with Apple |
+   | `GOOGLE_CLIENT_IDS` | the Google Cloud *Web application* client id; without it Google sign-in is off |
 
    Generate the two secrets locally and paste the output:
 

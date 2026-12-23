@@ -14,11 +14,11 @@ import json
 import sys
 
 import redis.asyncio as aioredis
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
 from app.config import get_settings
 from app.db import make_engine_and_sessionmaker
-from app.models import ModerationEvent, Report, User
+from app.models import BannedCredential, ModerationEvent, Report, User
 
 
 def fmt_ts(dt) -> str:
@@ -63,7 +63,8 @@ async def list_flagged(session) -> None:
         print("no flagged users")
         return
     for u in rows:
-        print(f"{u.id}  device={u.device_id}  banned={u.banned}  created={fmt_ts(u.created_at)}")
+        state = "deleted" if u.deleted_at else "merged" if u.merged_into else "active"
+        print(f"{u.id}  {state}  banned={u.banned}  created={fmt_ts(u.created_at)}")
 
 
 async def show_transcript(match_id: str) -> None:
@@ -85,6 +86,8 @@ async def show_transcript(match_id: str) -> None:
 
 async def set_banned(session, user_id: str, banned: bool) -> None:
     result = await session.execute(update(User).where(User.id == user_id).values(banned=banned))
+    if not banned:  # an account deleted while banned left these behind
+        await session.execute(delete(BannedCredential).where(BannedCredential.user_id == user_id))
     await session.commit()
     if result.rowcount:
         print(f"user {user_id} banned={banned}")

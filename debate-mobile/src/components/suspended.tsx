@@ -1,6 +1,10 @@
-import { Linking, StyleSheet, Text } from 'react-native';
+import { useState } from 'react';
+import { Alert, Linking, StyleSheet, Text } from 'react-native';
 
+import { DELETE_ACCOUNT_WARNING } from '@/api/account';
+import { api } from '@/api/client';
 import { Button, colors, Screen } from '@/components/ui';
+import { useAuthStore } from '@/state/auth-store';
 
 // TODO: replace with the real support address before launch.
 const SUPPORT_EMAIL = 'support@example.com';
@@ -11,6 +15,27 @@ const SUPPORT_EMAIL = 'support@example.com';
  */
 export function Suspended() {
   const mailto = `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent('Debate account suspension appeal')}`;
+  const deviceId = useAuthStore((s) => s.deviceId);
+  const [deletion, setDeletion] = useState<'idle' | 'busy' | 'done' | 'failed'>('idle');
+
+  // The App Store requires deletion to work here too. It does not lift the ban, so
+  // the device keeps its id and this screen stays.
+  const remove = async () => {
+    if (!deviceId) return;
+    setDeletion('busy');
+    try {
+      await api.deleteAccount(deviceId);
+      setDeletion('done');
+    } catch {
+      setDeletion('failed');
+    }
+  };
+  const confirmDelete = () =>
+    Alert.alert('Delete your account?', `${DELETE_ACCOUNT_WARNING} The suspension stays.`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete account', style: 'destructive', onPress: () => void remove() },
+    ]);
+
   return (
     <Screen style={styles.screen}>
       <Text style={styles.title}>Account suspended</Text>
@@ -27,6 +52,19 @@ export function Suspended() {
         onPress={() => void Linking.openURL(mailto).catch(() => {})}
       />
       <Text style={styles.fineprint}>{SUPPORT_EMAIL}</Text>
+      {deletion === 'done' ? (
+        <Text style={styles.copy}>Your account and your debates have been deleted.</Text>
+      ) : (
+        <Button
+          label="Delete account"
+          variant="danger"
+          loading={deletion === 'busy'}
+          onPress={confirmDelete}
+        />
+      )}
+      {deletion === 'failed' ? (
+        <Text style={styles.copy}>That did not work. Check your connection and try again.</Text>
+      ) : null}
     </Screen>
   );
 }

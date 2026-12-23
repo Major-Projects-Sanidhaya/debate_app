@@ -64,6 +64,15 @@ class ConnectionManager:
         self.cancel_refresh(user_id)
         await matchmaker.leave(user_id)
 
+    async def drop(self, user_id: str, matchmaker: Matchmaker) -> None:
+        """Take the user out of matchmaking: their id was merged away or deleted."""
+        ws = self._sockets.pop(user_id, None)
+        self.cancel_refresh(user_id)
+        await matchmaker.leave(user_id)
+        if ws is not None:
+            with contextlib.suppress(Exception):
+                await ws.close(code=4401)
+
     async def send(self, user_id: str, payload: dict[str, Any]) -> bool:
         ws = self._sockets.get(user_id)
         if ws is None:
@@ -210,7 +219,7 @@ async def _authenticate(ws: WebSocket, token: str | None) -> "tuple[User | None,
         return None, "invalid token"
     async with state.sessionmaker() as session:
         user = await session.scalar(select(User).where(User.id == user_id))
-    if user is None:
+    if user is None or not user.active:
         return None, "invalid token"
     if user.banned:
         return None, "account_suspended"

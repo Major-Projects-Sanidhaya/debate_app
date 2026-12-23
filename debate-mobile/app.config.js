@@ -18,6 +18,9 @@
 // └──────────────────────────────────────────────────────────────────────────┘
 const BUNDLE_ID = 'com.REPLACEME.debate';
 
+// Google sign-in is optional. iOS needs the client id, reversed, as a URL scheme.
+const GOOGLE_IOS_CLIENT_ID = process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID;
+
 export default {
   expo: {
     // Display name under the icon. Placeholder — change freely.
@@ -33,6 +36,7 @@ export default {
     ios: {
       bundleIdentifier: BUNDLE_ID,
       supportsTablet: false,
+      usesAppleSignIn: true,
       infoPlist: {
         // Keeps mic audio alive if the app is backgrounded mid-debate.
         UIBackgroundModes: ['audio'],
@@ -66,6 +70,15 @@ export default {
         },
       ],
       'expo-secure-store',
+      'expo-apple-authentication',
+      ...(GOOGLE_IOS_CLIENT_ID
+        ? [
+            [
+              '@react-native-google-signin/google-signin',
+              { iosUrlScheme: GOOGLE_IOS_CLIENT_ID.split('.').reverse().join('.') },
+            ],
+          ]
+        : []),
       // LiveKit + WebRTC native setup. The permission strings below are what
       // iOS and Android show in the OS permission prompts.
       '@livekit/react-native-expo-plugin',

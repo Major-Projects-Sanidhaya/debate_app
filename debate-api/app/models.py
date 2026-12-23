@@ -25,9 +25,56 @@ class User(Base):
     __tablename__ = "users"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    device_id: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
     banned: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     flagged: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    # Either one makes this an empty row that only other tables still point at.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    merged_into: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+
+    @property
+    def active(self) -> bool:
+        return self.deleted_at is None and self.merged_into is None
+
+
+class UserDevice(Base):
+    __tablename__ = "user_devices"
+
+    device_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
+class UserIdentity(Base):
+    """A linked sign-in. subject is the provider's opaque id for the person."""
+
+    __tablename__ = "user_identities"
+    __table_args__ = (
+        UniqueConstraint("user_id", "provider", name="uq_user_identities_user_provider"),
+    )
+
+    provider: Mapped[str] = mapped_column(Text, primary_key=True)  # apple | google
+    subject: Mapped[str] = mapped_column(Text, primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    client_id: Mapped[str] = mapped_column(Text, nullable=False)
+    # Apple only, to revoke the sign-in on account deletion. Useless without our key.
+    refresh_token: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
+class BannedCredential(Base):
+    """Keyed hash of a device or sign-in whose banned account was deleted."""
+
+    __tablename__ = "banned_credentials"
+
+    hash: Mapped[str] = mapped_column(Text, primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )

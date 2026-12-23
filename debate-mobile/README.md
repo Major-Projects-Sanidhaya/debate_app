@@ -78,8 +78,7 @@ Two things to know before the first build:
 ## Safety & moderation
 
 Client side of debate-api's moderation endpoints
-([contracts/rest.md](../contracts/rest.md)). All of it is JS-only — no new native
-modules, so it ships without a rebuild.
+([contracts/rest.md](../contracts/rest.md)).
 
 - **Community guidelines** — shown once immediately after the age gate with an
   Accept button; acceptance persists in SecureStore
@@ -125,6 +124,23 @@ modules, so it ships without a rebuild.
 The age gate, guidelines and delete dialog say "90 days". Change them if the server's
 `TRANSCRIPT_RETENTION_DAYS` changes. The logic (verdict placement, highlighting, share text) is
 in `src/api/history.ts` and covered by `npm test`.
+
+## Accounts
+
+**Account** on Home (`src/app/account.tsx`) offers optional sign-in, sign-out and account
+deletion ([contracts/rest.md](../contracts/rest.md#accounts)). `src/lib/sign-in.ts` wraps the
+native SDKs. The **Suspended** screen has deletion too, because App Review expects it to work
+for everyone.
+
+- **iOS:** Sign in with Apple, plus Google if configured. **Android:** Google only. **Web:**
+  neither yet: the API is ready for both, but this app has no web sign-in.
+- Both use native modules, so this needs a new build (`npx expo prebuild --clean`, then
+  `npx expo run:ios`). Test Sign in with Apple on a real iPhone.
+- **Google** needs OAuth clients in Google Cloud: a *Web application* one
+  (`EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID`, also in debate-api's `GOOGLE_CLIENT_IDS`), an iOS one
+  (`EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID`), and for Android one with the package name and the
+  signing key's SHA-1. Without the ids the button is hidden.
+- After sign-out or deletion the app takes a new device id and starts at the age gate.
 
 ## Testing with two clients
 

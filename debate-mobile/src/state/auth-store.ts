@@ -2,6 +2,7 @@ import * as Crypto from 'expo-crypto';
 import { create } from 'zustand';
 
 import { api, ApiError, isSuspendedError } from '@/api/client';
+import type { AuthResponse } from '@/api/types';
 import { deleteItem, getItem, setItem } from '@/lib/storage';
 
 const KEYS = { deviceId: 'device_id', token: 'auth_token', userId: 'user_id' } as const;
@@ -24,7 +25,10 @@ interface AuthState {
   reauth: () => Promise<string | null>;
   /** Terminal: any surface that sees account_suspended calls this. */
   suspend: () => void;
-  signOutLocally: () => Promise<void>;
+  /** Take over the session a sign-in returned. */
+  adopt: (auth: AuthResponse) => Promise<void>;
+  /** After sign-out or account deletion: this device becomes a new, unknown one. */
+  startOver: () => Promise<void>;
 }
 
 export const useAuthStore = create<AuthState>((set, get) => ({
@@ -89,8 +93,16 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
   },
 
-  signOutLocally: async () => {
+  adopt: async (auth) => {
+    await Promise.all([setItem(KEYS.token, auth.token), setItem(KEYS.userId, auth.user_id)]);
+    set({ status: 'ready', token: auth.token, userId: auth.user_id });
+  },
+
+  startOver: async () => {
+    // The id first: with the old one the server would recognize this device.
+    const deviceId = Crypto.randomUUID();
+    await setItem(KEYS.deviceId, deviceId);
     await Promise.all([deleteItem(KEYS.token), deleteItem(KEYS.userId)]);
-    set({ status: 'needs_gate', token: null, userId: null });
+    set({ status: 'needs_gate', deviceId, token: null, userId: null, error: null });
   },
 }));

@@ -88,6 +88,10 @@ distribute an iOS build to arbitrary phones without one.
   & Profiles first if it isn't in the dropdown)
 - SKU: anything unique, e.g. `debate-001`
 
+Then turn on **Sign in with Apple** for that App ID, and create a key for it under **Keys**.
+debate-api needs the bundle id, team id, key id and key (`APPLE_*` in its `.env.example`).
+For Google sign-in, set the `EXPO_PUBLIC_GOOGLE_*` ids in each `eas.json` profile.
+
 **3b. Build.** Let EAS manage signing — it creates the distribution certificate
 and provisioning profile for you:
 
@@ -198,6 +202,9 @@ Local development is unchanged: `.env` still holds your LAN URL, and
   (`support@example.com` today).
 - Point `CORS_ORIGINS` on debate-api at your real origins if you ship a web
   client.
+- Tell App Review where account deletion is: Home → Account → Delete account.
+- Google Play also asks for a web page where people can request account deletion; there is
+  none yet.
 - Both stores require a privacy policy URL, and Apple will ask about the
   camera/microphone usage and user-generated content moderation — this app has
   reporting, blocking, and automated screening, which is what App Review looks

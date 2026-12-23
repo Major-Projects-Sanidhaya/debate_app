@@ -84,7 +84,8 @@ One request per verdict published on the data channel, including cached and auto
 ```
 
 - `id`: made by the agent, one per verdict, because one `request_id` can carry several.
-- `requested_by`: who tapped fact-check; null when `mode` is `auto`.
+- `requested_by`: who tapped fact-check; null when `mode` is `auto`. If that user has signed in
+  to an existing account since, the verdict is stored for the account.
 - `usage`, `estimated_cost_usd`: verification only, as in the agent's
   `fact_check_complete` log. `usage` is a free-form object, null for a cached verdict (cost
   0). The cost is null for a model without a known price.

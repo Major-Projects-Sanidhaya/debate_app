@@ -13,11 +13,13 @@ from app.analysis.analyzer import AnthropicAnalyzer
 from app.analysis.runner import AnalysisRunner
 from app.config import Settings, get_settings
 from app.db import make_engine_and_sessionmaker
+from app.identity import IdentityService
 from app.livekit_rooms import make_livekit_api
 from app.logging_config import configure_logging
 from app.matchmaking import Matchmaker
 from app.retention import purge_loop
 from app.routes import (
+    account,
     auth_routes,
     health,
     history,
@@ -51,6 +53,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.matchmaker = Matchmaker(redis)
         app.state.manager = ConnectionManager()
         app.state.lkapi = lkapi
+        app.state.identities = IdentityService(settings)
         app.state.analysis = (
             AnalysisRunner(
                 sessionmaker,
@@ -68,6 +71,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await asyncio.gather(purge_task, return_exceptions=True)
         if app.state.analysis is not None:
             await app.state.analysis.aclose()
+        await app.state.identities.aclose()
         await lkapi.aclose()
         await redis.aclose()
         await engine.dispose()
@@ -106,6 +110,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(health.router)
     app.include_router(auth_routes.router)
+    app.include_router(account.router)
     app.include_router(topics.router)
     app.include_router(matches.router)
     app.include_router(history.router)

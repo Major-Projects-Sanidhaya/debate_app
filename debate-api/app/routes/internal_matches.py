@@ -19,7 +19,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_session
-from app.models import FactCheck, Match, TranscriptSegment
+from app.models import FactCheck, Match, TranscriptSegment, User
 
 logger = structlog.get_logger(__name__)
 
@@ -114,7 +114,15 @@ async def store_fact_check(
     match_id: uuid.UUID, body: FactCheckIn, session: AsyncSession = Depends(get_session)
 ) -> Response:
     match = await _load_match(session, match_id)
-    if body.requested_by not in (None, match.user_pro, match.user_con):
+    requested_by = body.requested_by
+    if requested_by not in (None, match.user_pro, match.user_con):
+        # They may have signed in since, which moved the match to their account.
+        requested_by = await session.scalar(
+            select(User.merged_into).where(User.id == requested_by)
+        )
+        if requested_by not in (match.user_pro, match.user_con):
+            requested_by = None
+    if body.requested_by is not None and requested_by is None:
         raise HTTPException(status_code=422, detail="requested_by is not in this match")
     if match.purged_at is not None:
         return Response(status_code=204)
@@ -124,7 +132,8 @@ async def store_fact_check(
         .values(
             match_id=match_id,
             created_at=datetime.fromtimestamp(body.ts, tz=UTC),
-            **body.model_dump(exclude={"ts"}),
+            requested_by=requested_by,
+            **body.model_dump(exclude={"ts", "requested_by"}),
         )
         .on_conflict_do_nothing(index_elements=["id"])
     )

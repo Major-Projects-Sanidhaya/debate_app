@@ -129,8 +129,11 @@ export default function Home() {
           <Pressable onPress={() => router.push('/history')} style={styles.link}>
             <Text style={styles.linkText}>Your debate history</Text>
           </Pressable>
+          <Pressable onPress={() => router.push('/account')} style={styles.link}>
+            <Text style={styles.linkText}>Account</Text>
+          </Pressable>
           <Pressable onPress={() => router.push('/guidelines')} style={styles.link}>
-            <Text style={styles.linkText}>Community guidelines</Text>
+            <Text style={styles.linkText}>Guidelines</Text>
           </Pressable>
         </View>
       </View>
@@ -163,7 +166,7 @@ const styles = StyleSheet.create({
   hint: { color: colors.textDim, fontSize: 13 },
   error: { color: colors.danger, textAlign: 'center' },
   dim: { color: colors.textDim },
-  links: { flexDirection: 'row', justifyContent: 'center', gap: 24 },
+  links: { flexDirection: 'row', justifyContent: 'center', gap: 16 },
   link: { paddingVertical: 4 },
   linkText: {
     color: colors.textDim,

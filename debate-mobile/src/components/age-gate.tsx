@@ -21,7 +21,8 @@ export function AgeGate() {
       <Text style={styles.copy}>
         Everything said in a debate is transcribed, screened for safety, and saved to both
         participants’ history. You can delete a debate from yours at any time: open History, pick
-        the debate, tap Delete. The transcript is erased once you both delete it, or after 90 days.
+        the debate, tap Delete. The transcript is erased once you both delete it, when either of you
+        deletes their account, or after 90 days.
       </Text>
 
       <Pressable style={styles.checkboxRow} onPress={() => setChecked((c) => !c)}>

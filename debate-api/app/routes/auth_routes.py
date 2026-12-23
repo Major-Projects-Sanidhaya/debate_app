@@ -5,8 +5,9 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.accounts import is_banned
 from app.auth import get_session, mint_token
-from app.models import User
+from app.models import User, UserDevice
 
 logger = structlog.get_logger(__name__)
 
@@ -30,17 +31,32 @@ async def auth_device(
     if body.over_18 is not True:
         raise HTTPException(status_code=403, detail="must be over 18")
 
+    secret = request.app.state.settings.jwt_secret
+    if await is_banned(session, secret, "device", body.device_id):
+        raise HTTPException(status_code=403, detail="account_suspended")
+
     # Idempotent per device_id, race-safe across replicas.
-    result = await session.execute(
-        pg_insert(User)
-        .values(device_id=body.device_id)
-        .on_conflict_do_nothing(index_elements=["device_id"])
-    )
-    await session.commit()
-    user = await session.scalar(select(User).where(User.device_id == body.device_id))
+    query = select(User).join(UserDevice).where(UserDevice.device_id == body.device_id)
+    user = await session.scalar(query)
+    created = False
+    if user is None:
+        user = User()
+        session.add(user)
+        await session.flush()
+        result = await session.execute(
+            pg_insert(UserDevice)
+            .values(device_id=body.device_id, user_id=user.id)
+            .on_conflict_do_nothing()
+        )
+        created = result.rowcount == 1
+        if created:
+            await session.commit()
+        else:  # someone else just created it
+            await session.rollback()
+            user = await session.scalar(query)
     if user.banned:
         raise HTTPException(status_code=403, detail="account_suspended")
 
-    logger.info("device_authed", user_id=str(user.id), created=result.rowcount == 1)
-    token = mint_token(user.id, request.app.state.settings.jwt_secret)
+    logger.info("device_authed", user_id=str(user.id), created=created)
+    token = mint_token(user.id, secret)
     return DeviceAuthOut(token=token, user_id=str(user.id))

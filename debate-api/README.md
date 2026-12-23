@@ -106,6 +106,29 @@ Migration `0005` adds `pro_removed_at`, `con_removed_at` and `purged_at` to `mat
   restart turns `failed` and can be started again. Each user can start `ANALYSIS_DAILY_LIMIT`
   a day (default 5); failed ones count.
 
+## Accounts
+
+`app/routes/account.py` serves sign-in, sign-out and deletion
+([contracts/rest.md](../contracts/rest.md#accounts)); the logic is in `app/accounts.py`, and
+`app/identity.py` talks to Apple and Google. Migration `0006` moves `users.device_id` to
+`user_devices` (many per user) and adds `user_identities` and `banned_credentials`. The
+previous version can't run on the new schema, so rolling back needs `alembic downgrade 0005`,
+which drops the sign-ins.
+
+- **Providers:** Google covers iOS, Android and the web. App Store guideline 4.8 then asks for
+  an equivalent login that limits data to name and email, lets people hide their email and
+  doesn't track them; Sign in with Apple is that. Both are off until their client ids are set.
+- **Merge:** signing in on a device that has guest history moves it into the account, in one
+  transaction. The guest stays as an empty row with `merged_into`.
+- **Deletion** follows guideline 5.1.1(v): in the app, immediate, for guests too, and including
+  content others can see. The user stays as an empty row with `deleted_at`. Apple's refresh
+  token is stored only to revoke the sign-in then; if Apple can't be reached the account is
+  deleted anyway and `apple_request_failed` is logged.
+- **Bans** survive deletion as HMACs in `banned_credentials`, keyed with `JWT_SECRET`, so
+  changing that secret forgets them. `scripts.moderate unban` removes them.
+- **Not built:** Apple's server-to-server notifications. Apple requires an endpoint for them
+  from developers based in South Korea.
+
 ## Scripts
 
 - `python -m scripts.moderate <cmd>` — `list-reports`, `list-events`,
@@ -159,7 +182,10 @@ incompatible with Redis Cluster hash slots.
 
 ## Database
 
-`users(id, device_id unique, banned, flagged, created_at)` ·
+`users(id, banned, flagged, created_at, deleted_at, merged_into)` ·
+`user_devices(device_id pk, user_id, created_at)` · `user_identities(provider, subject, user_id,
+client_id, refresh_token, created_at, pk(provider, subject), unique(user_id, provider))` ·
+`banned_credentials(hash pk, user_id, created_at)` ·
 `topics(id, title unique, active)` ·
 `matches(id, topic_id, user_pro, user_con, fact_check_mode, started_at,
 ended_at, ended_reason, pro_removed_at, con_removed_at, purged_at)` · `reports(id, match_id, reporter_id, reported_id,
@@ -171,7 +197,7 @@ start_ms, end_ms, created_at, pk(match_id, seq))` · `fact_checks(id, match_id,
 request_id, requested_by, mode, speaker_stance, claim, verdict, confidence,
 summary, sources, depth, explanation, key_points, usage, estimated_cost_usd,
 created_at)` — migrations `0001` (core), `0002` (moderation), `0003` (transcripts and
-verdicts), `0004` (nuance) and `0005` (history). `transcript_analyses(match_id pk, status,
+verdicts), `0004` (nuance), `0005` (history) and `0006` (accounts). `transcript_analyses(match_id pk, status,
 requested_by, requested_at, finished_at, model, result, usage)`.
 `python -m scripts.seed` inserts 10 contested topics, idempotently.
 

@@ -63,6 +63,8 @@ the error message first and then the close.
 
 ## Connection rules
 
+- The server closes the socket with 4401 when the user deletes their account, or signs in to
+  an account that exists.
 - One socket per user. A new connection closes the old one with code **4000**
   (`replaced by a new connection`) and removes the user from the queue.
 - Disconnecting leaves the queue.
