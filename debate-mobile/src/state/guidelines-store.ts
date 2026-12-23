@@ -2,7 +2,9 @@ import { create } from 'zustand';
 
 import { getItem, setItem } from '@/lib/storage';
 
-const KEY = 'guidelines_accepted_v1';
+// Bump when the rules change in a way everyone must see again.
+// v2: debates are saved to both participants' history.
+const KEY = 'guidelines_accepted_v2';
 
 interface GuidelinesState {
   /** null while reading SecureStore on launch. */

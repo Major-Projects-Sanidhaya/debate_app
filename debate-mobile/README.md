@@ -83,7 +83,8 @@ modules, so it ships without a rebuild.
 
 - **Community guidelines** — shown once immediately after the age gate with an
   Accept button; acceptance persists in SecureStore
-  (`guidelines_accepted_v1`), so it never appears again. Readable any time from
+  (`guidelines_accepted_v2`), so it never appears again until that key is bumped for a
+  change everyone must see (v2: debates are saved to both histories). Readable any time from
   the link on Home (`/guidelines`).
 - **Report** — the Room screen's Report button opens a sheet with the six
   contract reasons (human labels, enum values on the wire), an optional
@@ -108,6 +109,22 @@ modules, so it ships without a rebuild.
   Any other disconnect reason falls back to the existing generic ended state.
   (The RN `LiveKitRoom`'s `onDisconnected` prop drops the reason argument, so
   this listens to `RoomEvent.Disconnected` on the room object instead.)
+
+## Debate history
+
+**Your debate history** on Home opens `src/app/history/`
+([contracts/rest.md](../contracts/rest.md#debate-history)):
+
+- **History**: past debates, newest first, loading more as you scroll.
+- **Transcript** (`[matchId].tsx`): both speakers with verdict cards inline. **Check for
+  fallacies** starts the analysis and polls every 3s while it runs; the result is shared with
+  the opponent. Fallacies are highlighted in the text, and a tap opens the explanation.
+- **Share** sends the whole thing as plain text through the system share sheet. **Delete**
+  removes it from this user's history only.
+
+The age gate, guidelines and delete dialog say "90 days". Change them if the server's
+`TRANSCRIPT_RETENTION_DAYS` changes. The logic (verdict placement, highlighting, share text) is
+in `src/api/history.ts` and covered by `npm test`.
 
 ## Testing with two clients
 
@@ -179,7 +196,7 @@ verdict sheet is open. `npm test` covers the parser and merge rules.
 - `src/components/` — shared UI plus the safety surfaces: `guidelines`,
   `suspended`, `report-modal`
 - `src/app/` — expo-router screens (`_layout` gates on suspension → auth →
-  guidelines; then `index` Home, `queue`, `room`, `guidelines`)
+  guidelines; then `index` Home, `queue`, `room`, `history`, `guidelines`)
 - `index.ts` — custom entry calling LiveKit's `registerGlobals()` before the
   router loads
 

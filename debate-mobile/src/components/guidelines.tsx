@@ -28,6 +28,14 @@ const RULES: { title: string; body: string }[] = [
     body: 'Audio is transcribed live so we can fact-check claims, and both transcripts and video are automatically screened for the rules above. Serious violations can end a debate while it is happening.',
   },
   {
+    title: 'Debates are saved to both histories',
+    body: 'The transcript of every debate, with its fact checks, is saved to your history and to your opponent’s. Either of you can read it, share it as text, and run an AI check for logical fallacies that you both see. Video and audio are not saved.',
+  },
+  {
+    title: 'How to delete a debate',
+    body: 'From Home, open “Your debate history”, pick the debate and tap Delete. That removes it from your history only; your opponent keeps their copy until they delete it too. The transcript, fact checks and analysis are erased for good once you have both deleted them, or after 90 days. Reports and short excerpts flagged by safety screening are kept.',
+  },
+  {
     title: 'Breaking these rules gets you banned',
     body: 'Depending on what happened, we may end the debate, suspend your account, or ban your device permanently. Repeated reports from different people lead to an automatic suspension.',
   },

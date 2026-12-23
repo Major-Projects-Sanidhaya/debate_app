@@ -98,7 +98,7 @@ One request per verdict published on the data channel, including cached and auto
 
 | Status | Meaning |
 |---|---|
-| 204 | stored |
+| 204 | stored, or dropped because the match's transcript was already deleted (see [rest.md](rest.md#debate-history)) |
 | 401 | `invalid internal key` (missing or wrong) |
 | 404 | `match not found` |
 | 422 | body failed validation, or `requested_by` is not in this match |
@@ -119,7 +119,8 @@ Each list entry is a JSON string, in the order spoken:
 
 Private to one service, listed so that nobody reuses the prefixes:
 
-- debate-api: `q:{topic_id}:{stance}`, `inq:{user_id}`, `blocks:{user_id}`
+- debate-api: `q:{topic_id}:{stance}`, `inq:{user_id}`, `blocks:{user_id}`,
+  `analysis_daily:{user_id}:{YYYY-MM-DD, UTC}` (24h TTL)
 - debate-agent: `claim_cache:{sha256 of the normalized claim}` (72h TTL),
   `claim_cache:nuance:{match_id}:{same hash}` (72h TTL),
   `nuance_daily:{user_id}:{YYYY-MM-DD, UTC}` (24h TTL),

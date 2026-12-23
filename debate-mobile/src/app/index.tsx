@@ -125,9 +125,14 @@ export default function Home() {
         <Text style={styles.hint}>Auto only activates if both debaters opt in.</Text>
 
         <Button label="Find Opponent" disabled={!selectedTopic} onPress={findOpponent} />
-        <Pressable onPress={() => router.push('/guidelines')} style={styles.guidelinesLink}>
-          <Text style={styles.guidelinesLinkText}>Community guidelines</Text>
-        </Pressable>
+        <View style={styles.links}>
+          <Pressable onPress={() => router.push('/history')} style={styles.link}>
+            <Text style={styles.linkText}>Your debate history</Text>
+          </Pressable>
+          <Pressable onPress={() => router.push('/guidelines')} style={styles.link}>
+            <Text style={styles.linkText}>Community guidelines</Text>
+          </Pressable>
+        </View>
       </View>
     </Screen>
   );
@@ -158,8 +163,9 @@ const styles = StyleSheet.create({
   hint: { color: colors.textDim, fontSize: 13 },
   error: { color: colors.danger, textAlign: 'center' },
   dim: { color: colors.textDim },
-  guidelinesLink: { alignSelf: 'center', paddingVertical: 4 },
-  guidelinesLinkText: {
+  links: { flexDirection: 'row', justifyContent: 'center', gap: 24 },
+  link: { paddingVertical: 4 },
+  linkText: {
     color: colors.textDim,
     fontSize: 13,
     textDecorationLine: 'underline',

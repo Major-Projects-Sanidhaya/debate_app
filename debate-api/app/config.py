@@ -97,6 +97,12 @@ class Settings(BaseSettings):
     internal_api_key: str = "dev_internal_key_change_me"
     cors_origins: str = "*"
 
+    # Fallacy analysis. Without a key it is off (503); everything else works.
+    anthropic_api_key: str = ""
+    analysis_model: str = "claude-sonnet-5-6"
+    analysis_daily_limit: int = Field(default=5, ge=0)  # per user, UTC day
+    transcript_retention_days: int = Field(default=90, ge=1)
+
     @field_validator("postgres_url")
     @classmethod
     def _normalize_postgres_url(cls, value: str) -> str:

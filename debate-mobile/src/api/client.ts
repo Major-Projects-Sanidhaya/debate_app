@@ -1,3 +1,4 @@
+import type { Analysis, DebateDetail, DebatePage } from '@/api/history';
 import type { AuthResponse, ReportBody, Topic } from '@/api/types';
 import { REPORT_DETAILS_MAX } from '@/api/types';
 
@@ -19,7 +20,7 @@ export class ApiError extends Error {
 }
 
 interface RequestOptions {
-  method?: 'GET' | 'POST';
+  method?: 'GET' | 'POST' | 'DELETE';
   body?: unknown;
   token?: string;
 }
@@ -74,6 +75,22 @@ export const api = {
 
   blockOpponent: (token: string, matchId: string) =>
     request<void>(`/matches/${matchId}/block`, { method: 'POST', token }),
+
+  /** Newest first; `before` is the previous page's next_before. */
+  listDebates: (token: string, before?: string) =>
+    request<DebatePage>(`/me/debates${before ? `?before=${before}` : ''}`, { token }),
+
+  getDebate: (token: string, matchId: string) =>
+    request<DebateDetail>(`/me/debates/${matchId}`, { token }),
+
+  removeDebate: (token: string, matchId: string) =>
+    request<void>(`/me/debates/${matchId}`, { method: 'DELETE', token }),
+
+  startAnalysis: (token: string, matchId: string) =>
+    request<Analysis>(`/me/debates/${matchId}/analysis`, { method: 'POST', token }),
+
+  getAnalysis: (token: string, matchId: string) =>
+    request<Analysis>(`/me/debates/${matchId}/analysis`, { token }),
 };
 
 /** True only for a suspension 403 — not for "not a participant" 403s. */

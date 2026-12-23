@@ -54,6 +54,11 @@ class Match(Base):
     )
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     ended_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # When each user removed it from their own history.
+    pro_removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    con_removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # When its transcript, verdicts and analysis were hard-deleted.
+    purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Report(Base):
@@ -142,3 +147,19 @@ class FactCheck(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
+
+
+class TranscriptAnalysis(Base):
+    """The fallacy analysis of a match, shared by both users. requested_at also
+    identifies the run, so a superseded one can't overwrite its successor."""
+
+    __tablename__ = "transcript_analyses"
+
+    match_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("matches.id"), primary_key=True)
+    status: Mapped[str] = mapped_column(Text, nullable=False)  # pending | done | failed
+    requested_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    model: Mapped[str | None] = mapped_column(Text, nullable=True)
+    result: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    usage: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)

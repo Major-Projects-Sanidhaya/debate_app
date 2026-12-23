@@ -1,3 +1,4 @@
+import asyncio
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -8,12 +9,23 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from prometheus_fastapi_instrumentator import Instrumentator
 
+from app.analysis.analyzer import AnthropicAnalyzer
+from app.analysis.runner import AnalysisRunner
 from app.config import Settings, get_settings
 from app.db import make_engine_and_sessionmaker
 from app.livekit_rooms import make_livekit_api
 from app.logging_config import configure_logging
 from app.matchmaking import Matchmaker
-from app.routes import auth_routes, health, internal_matches, matches, moderation, topics
+from app.retention import purge_loop
+from app.routes import (
+    auth_routes,
+    health,
+    history,
+    internal_matches,
+    matches,
+    moderation,
+    topics,
+)
 from app.ws import ConnectionManager
 from app.ws import router as ws_router
 
@@ -39,8 +51,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.matchmaker = Matchmaker(redis)
         app.state.manager = ConnectionManager()
         app.state.lkapi = lkapi
-        logger.info("startup")
+        app.state.analysis = (
+            AnalysisRunner(
+                sessionmaker,
+                AnthropicAnalyzer(settings.anthropic_api_key, settings.analysis_model),
+            )
+            if settings.anthropic_api_key
+            else None
+        )
+        purge_task = asyncio.create_task(
+            purge_loop(sessionmaker, settings.transcript_retention_days)
+        )
+        logger.info("startup", analysis_enabled=app.state.analysis is not None)
         yield
+        purge_task.cancel()
+        await asyncio.gather(purge_task, return_exceptions=True)
+        if app.state.analysis is not None:
+            await app.state.analysis.aclose()
         await lkapi.aclose()
         await redis.aclose()
         await engine.dispose()
@@ -81,6 +108,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth_routes.router)
     app.include_router(topics.router)
     app.include_router(matches.router)
+    app.include_router(history.router)
     app.include_router(moderation.router)
     app.include_router(internal_matches.router)
     app.include_router(ws_router)

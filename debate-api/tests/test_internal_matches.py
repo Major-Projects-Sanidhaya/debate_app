@@ -192,6 +192,7 @@ def test_migration_downgrades_and_upgrades(migrated):
 
     cfg = Config(str(REPO_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(REPO_ROOT / "alembic"))
+    command.downgrade(cfg, "0004")
     command.downgrade(cfg, "0003")
     command.downgrade(cfg, "0002")
     command.upgrade(cfg, "head")

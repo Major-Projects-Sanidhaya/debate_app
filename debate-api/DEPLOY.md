@@ -56,6 +56,7 @@ variables you'll reference in step 3.
    | `JWT_SECRET` | generate — see below |
    | `INTERNAL_API_KEY` | generate — see below |
    | `CORS_ORIGINS` | `*` for now (see step 7) |
+   | `ANTHROPIC_API_KEY` | from [platform.claude.com](https://platform.claude.com); without it the fallacy check is off |
 
    Generate the two secrets locally and paste the output:
 

@@ -18,7 +18,9 @@ Five folders, one git repo. Trust the code over the READMEs.
 ## Services
 
 **debate-api** — FastAPI service for anonymous device auth, topics, matchmaking over a
-websocket, reports, blocks, and the agent's moderation, transcript and verdict intake. Postgres holds the data (Alembic
+websocket, reports, blocks, debate history, and the agent's moderation, transcript and verdict
+intake. `app/analysis/` runs the logical-fallacy analysis with Claude as a background task
+(`ANALYSIS_MODEL`). Postgres holds the data (Alembic
 migrations), Redis holds the queues (atomic Lua scripts). On a match it creates the
 LiveKit room, writes its metadata and mints both tokens. `match_found` delivery is
 in-process, so run a single replica.
@@ -33,7 +35,7 @@ free of LiveKit imports so they can be unit-tested (`moderation/frames.py` impor
 lazily, inside a function).
 
 **debate-mobile** — Expo SDK 57 / React Native 0.86 TypeScript client: age gate, topic
-and stance picker, queue, LiveKit video room, live transcript, verdict feed, report and block. It needs a
+and stance picker, queue, LiveKit video room, live transcript, verdict feed, debate history with fallacy check, report and block. It needs a
 custom dev client; Expo Go does not work. Read its own `CLAUDE.md` before writing code
 there. `EXPO_PUBLIC_*` values are inlined at build time.
 

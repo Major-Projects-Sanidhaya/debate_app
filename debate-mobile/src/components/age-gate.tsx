@@ -15,8 +15,13 @@ export function AgeGate() {
     <Screen style={styles.container}>
       <Text style={styles.title}>Debate</Text>
       <Text style={styles.copy}>
-        Live video debates with strangers who disagree with you. Debates are transcribed and
-        screened for safety. You must be an adult to participate.
+        Live video debates with strangers who disagree with you. You must be an adult to
+        participate.
+      </Text>
+      <Text style={styles.copy}>
+        Everything said in a debate is transcribed, screened for safety, and saved to both
+        participants’ history. You can delete a debate from yours at any time: open History, pick
+        the debate, tap Delete. The transcript is erased once you both delete it, or after 90 days.
       </Text>
 
       <Pressable style={styles.checkboxRow} onPress={() => setChecked((c) => !c)}>

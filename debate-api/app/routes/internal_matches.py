@@ -2,7 +2,7 @@
 
 Contract: contracts/internal.md. Both endpoints are idempotent because the
 agent retries, and both accept a match that has already ended: the last flush
-arrives after /end.
+arrives after /end. Once the users have deleted a transcript, late data is dropped.
 """
 
 import secrets
@@ -79,7 +79,10 @@ class FactCheckIn(BaseModel):
 
 
 async def _load_match(session: AsyncSession, match_id: uuid.UUID) -> Match:
-    match = await session.scalar(select(Match).where(Match.id == match_id))
+    # The lock waits for a purge in progress; other inserts are not blocked.
+    match = await session.scalar(
+        select(Match).where(Match.id == match_id).with_for_update(read=True, key_share=True)
+    )
     if match is None:
         raise HTTPException(status_code=404, detail="match not found")
     return match
@@ -89,7 +92,9 @@ async def _load_match(session: AsyncSession, match_id: uuid.UUID) -> Match:
 async def store_transcript(
     match_id: uuid.UUID, body: TranscriptIn, session: AsyncSession = Depends(get_session)
 ) -> Response:
-    await _load_match(session, match_id)
+    match = await _load_match(session, match_id)
+    if match.purged_at is not None:
+        return Response(status_code=204)
     # One row per seq: Postgres rejects an upsert that touches a row twice.
     rows = {s.seq: {"match_id": match_id, **s.model_dump()} for s in body.segments}
     insert = pg_insert(TranscriptSegment).values(list(rows.values()))
@@ -111,6 +116,8 @@ async def store_fact_check(
     match = await _load_match(session, match_id)
     if body.requested_by not in (None, match.user_pro, match.user_con):
         raise HTTPException(status_code=422, detail="requested_by is not in this match")
+    if match.purged_at is not None:
+        return Response(status_code=204)
 
     result = await session.execute(
         pg_insert(FactCheck)

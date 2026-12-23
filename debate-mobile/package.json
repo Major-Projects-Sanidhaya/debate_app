@@ -48,7 +48,7 @@
     "ios": "expo run:ios",
     "web": "expo start --web",
     "lint": "expo lint",
-    "test": "node --test tests/transcript.test.cjs tests/fact-check.test.cjs"
+    "test": "node --test tests/transcript.test.cjs tests/fact-check.test.cjs tests/history.test.cjs"
   },
   "private": true
 }

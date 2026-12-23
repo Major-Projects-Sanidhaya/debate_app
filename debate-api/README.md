@@ -82,8 +82,29 @@ Migration `0003` adds `transcript_segments` (primary key `(match_id, seq)`; read
 with `ORDER BY seq`) and `fact_checks` (one row per published verdict, with
 `requested_by`, `mode`, `usage` and `estimated_cost_usd`). `0004` adds `depth`, and
 `explanation` and `key_points` for nuance verdicts. debate-agent writes both
-through `app/routes/internal_matches.py`. Rows are kept until you delete them; the Redis
-transcript that moderation uses still expires after 24h.
+through `app/routes/internal_matches.py`. The Redis transcript that moderation uses still
+expires after 24h.
+
+## Debate history and fallacy analysis
+
+`app/routes/history.py` serves `/me/debates` ([contracts/rest.md](../contracts/rest.md)).
+Migration `0005` adds `pro_removed_at`, `con_removed_at` and `purged_at` to `matches`, and the
+`transcript_analyses` table.
+
+- **Removal** is per user. `app/retention.py` hard-deletes a match's transcript, verdicts and
+  analysis as soon as both have removed it, and hourly for matches older than
+  `TRANSCRIPT_RETENTION_DAYS` (default 90). The `matches` row stays, because reports and
+  moderation events point at it, and later data from the agent is dropped. Upgrading applies
+  this to old matches too: the first purge runs when the server starts.
+- **Moderation-ended matches** are never listed or served, and users cannot delete them;
+  retention still applies.
+- **Analysis** (`app/analysis/`) needs `ANTHROPIC_API_KEY`; without it, starting one is a 503.
+  It sends the transcript to `ANALYSIS_MODEL` (default `claude-sonnet-5-6`, no web search) and
+  drops any finding whose quote is not verbatim speech by that speaker. An unknown model id
+  makes the analysis fail; no other model is tried. A 10-line sample took 8s and about $0.02.
+- Analyses run as tasks in this process behind `AnalysisRunner.submit()`. One cut off by a
+  restart turns `failed` and can be started again. Each user can start `ANALYSIS_DAILY_LIMIT`
+  a day (default 5); failed ones count.
 
 ## Scripts
 
@@ -141,7 +162,7 @@ incompatible with Redis Cluster hash slots.
 `users(id, device_id unique, banned, flagged, created_at)` ·
 `topics(id, title unique, active)` ·
 `matches(id, topic_id, user_pro, user_con, fact_check_mode, started_at,
-ended_at, ended_reason)` · `reports(id, match_id, reporter_id, reported_id,
+ended_at, ended_reason, pro_removed_at, con_removed_at, purged_at)` · `reports(id, match_id, reporter_id, reported_id,
 reason, details, created_at, unique(reporter_id, match_id))` ·
 `blocks(blocker_id, blocked_id, created_at, pk(blocker_id, blocked_id))` ·
 `moderation_events(id, match_id, source, stance, user_id, category, severity,
@@ -150,7 +171,8 @@ start_ms, end_ms, created_at, pk(match_id, seq))` · `fact_checks(id, match_id,
 request_id, requested_by, mode, speaker_stance, claim, verdict, confidence,
 summary, sources, depth, explanation, key_points, usage, estimated_cost_usd,
 created_at)` — migrations `0001` (core), `0002` (moderation), `0003` (transcripts and
-verdicts) and `0004` (nuance).
+verdicts), `0004` (nuance) and `0005` (history). `transcript_analyses(match_id pk, status,
+requested_by, requested_at, finished_at, model, result, usage)`.
 `python -m scripts.seed` inserts 10 contested topics, idempotently.
 
 ## Tests
@@ -165,7 +187,9 @@ already pulled). The suite migrates and seeds the throwaway database, then
 covers: device-auth idempotency, banned users, pro+con matching, same-stance
 and cross-topic non-matching, double-join rejection, disconnect/cancel queue
 removal, stale-entry cleanup, self-match guard, both fact-check-mode
-resolutions, LiveKit token validity, and match ending.
+resolutions, LiveKit token validity, match ending, debate history (access, per-user
+removal, retention, moderation), and the analysis (quote validation, one run per match, daily
+cap; the model is faked).
 
 Lint: `ruff check .`
 

@@ -122,14 +122,29 @@ export function FactCheckButtons({
   );
 }
 
-function VerdictCard({
+type VerdictCardData = Pick<
+  VerdictMessage,
+  | 'claim'
+  | 'confidence'
+  | 'depth'
+  | 'explanation'
+  | 'key_points'
+  | 'mode'
+  | 'sources'
+  | 'speaker_stance'
+  | 'summary'
+  | 'verdict'
+>;
+
+export function VerdictCard({
   verdict,
   yourStance,
   onGoDeeper,
 }: {
-  verdict: VerdictMessage;
+  verdict: VerdictCardData;
   yourStance: Stance;
-  onGoDeeper: (() => void) | null; // null when nuance can't be asked for now
+  /** null when nuance can't be asked for now; left out where it never can. */
+  onGoDeeper?: (() => void) | null;
 }) {
   const nuance = verdict.depth === 'nuance';
   const [expanded, setExpanded] = useState(false);
@@ -185,7 +200,7 @@ function VerdictCard({
             {expanded ? 'Show less ▴' : 'Show the full explanation ▾'}
           </Text>
         </Pressable>
-      ) : (
+      ) : onGoDeeper === undefined ? null : (
         <Pressable
           style={[styles.cardAction, !onGoDeeper && styles.fcButtonDisabled]}
           disabled={!onGoDeeper}

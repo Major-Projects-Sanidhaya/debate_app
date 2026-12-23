@@ -15,6 +15,7 @@ dependencies = [
     "structlog>=24.1",
     "prometheus-fastapi-instrumentator>=7.0",
     "pydantic-settings>=2.3",
+    "anthropic>=2.25,<3",
 ]
 
 [project.optional-dependencies]
