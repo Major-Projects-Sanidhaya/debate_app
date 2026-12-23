@@ -33,7 +33,7 @@ class Verdict:
     key_points: list = field(default_factory=list)  # nuance only
 
     def core_dict(self) -> dict:
-        core = {
+        core: dict = {
             "claim": self.claim,
             "verdict": self.verdict,
             "confidence": self.confidence,

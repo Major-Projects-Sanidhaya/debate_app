@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts import is_banned
 from app.auth import get_session, mint_token
+from app.db import rowcount
 from app.models import User, UserDevice
 
 logger = structlog.get_logger(__name__)
@@ -48,12 +49,13 @@ async def auth_device(
             .values(device_id=body.device_id, user_id=user.id)
             .on_conflict_do_nothing()
         )
-        created = result.rowcount == 1
+        created = rowcount(result) == 1
         if created:
             await session.commit()
         else:  # someone else just created it
             await session.rollback()
             user = await session.scalar(query)
+    assert user is not None
     if user.banned:
         raise HTTPException(status_code=403, detail="account_suspended")
 

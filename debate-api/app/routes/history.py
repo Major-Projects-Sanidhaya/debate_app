@@ -6,7 +6,7 @@ removed, or whose transcript was purged is a 404, like one that never existed.
 
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -132,7 +132,7 @@ def _status(analysis: TranscriptAnalysis | None) -> AnalysisStatus:
         return "none"
     if analysis.status == "pending" and datetime.now(UTC) - analysis.requested_at > STALE_AFTER:
         return "failed"
-    return analysis.status
+    return cast(AnalysisStatus, analysis.status)
 
 
 def _debate_fields(user: User, row) -> dict[str, Any]:
@@ -293,7 +293,7 @@ async def start_analysis(
     match = await _load_visible(session, match_id, user, lock=True)
     existing = await session.get(TranscriptAnalysis, match_id)
     status = _status(existing)
-    if status in ("pending", "done"):
+    if existing is not None and status in ("pending", "done"):
         return AnalysisOut(status=status, result=existing.result)
 
     runner = request.app.state.analysis

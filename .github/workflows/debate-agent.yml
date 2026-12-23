@@ -1,0 +1,55 @@
+name: debate-agent
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - debate-agent/**
+      - debate-api/app/analysis/** # the evals and their tests import it
+      - .github/workflows/debate-agent.yml
+  pull_request:
+    paths:
+      - debate-agent/**
+      - debate-api/app/analysis/**
+      - .github/workflows/debate-agent.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    working-directory: debate-agent
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.12"] # local and Docker
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: debate-agent/requirements*.txt
+      - id: install
+        run: pip install -r requirements-dev.txt
+      - name: Lint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: ruff check .
+      - name: Type check
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: mypy
+      - name: Tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pytest

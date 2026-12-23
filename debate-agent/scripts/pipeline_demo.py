@@ -109,7 +109,8 @@ async def main() -> None:
         costs += await check_speaker(provider, "con")
     finally:
         await provider.aclose()
-    total = None if None in costs else sum(costs)
+    known = [cost for cost in costs if cost is not None]
+    total = sum(known) if len(known) == len(costs) else None
     print(f"\nEstimated cost of this run: {format_cost(total)}")
     print("\npipeline demo OK — prompts and keys are working")
 

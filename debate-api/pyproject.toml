@@ -26,6 +26,7 @@ dev = [
     "testcontainers[postgres,redis]>=4.7",
     "websockets>=13.0",
     "ruff>=0.6",
+    "mypy>=1.18",
 ]
 
 [build-system]
@@ -38,6 +39,9 @@ packages = ["app"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+
+[tool.mypy]
+files = ["app", "scripts"]
 
 [tool.ruff]
 line-length = 100

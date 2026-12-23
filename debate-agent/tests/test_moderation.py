@@ -6,7 +6,6 @@ Everything external is mocked — no network, no model, no LiveKit.
 import asyncio
 from types import SimpleNamespace
 
-import pytest
 
 from moderation.classifier import Screening, classify_frame, classify_text
 from moderation.config import ModerationConfig

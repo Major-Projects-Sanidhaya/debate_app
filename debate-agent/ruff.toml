@@ -1,0 +1,7 @@
+line-length = 100
+target-version = "py310"
+
+[lint]
+select = ["E4", "E7", "E9", "F"]
+# load_dotenv() and sys.path have to be set up before the imports that need them.
+ignore = ["E402"]

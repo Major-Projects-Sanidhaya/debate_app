@@ -1,0 +1,4 @@
+# Lint and type check, on top of the runtime and test dependencies
+-r requirements.txt
+mypy>=1.18
+ruff>=0.6

@@ -30,7 +30,7 @@ def encode_rgb_to_jpeg(
         scale = max_dimension / longest
         image = image.resize(
             (max(1, round(image.width * scale)), max(1, round(image.height * scale))),
-            Image.LANCZOS,
+            Image.Resampling.LANCZOS,
         )
     buffer = io.BytesIO()
     image.save(buffer, format="JPEG", quality=quality)

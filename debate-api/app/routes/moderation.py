@@ -21,6 +21,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user, get_session
+from app.db import rowcount
 from app.livekit_rooms import delete_match_room
 from app.models import Block, Match, ModerationEvent, Report, User
 
@@ -100,7 +101,7 @@ async def _maybe_auto_ban(session: AsyncSession, reported_id: uuid.UUID) -> None
         .where(User.id == reported_id, User.banned.is_(False))
         .values(banned=True)
     )
-    if result.rowcount:
+    if rowcount(result):
         logger.error(
             "auto_ban_triggered",
             user_id=str(reported_id),
@@ -133,7 +134,7 @@ async def report_match(
         )
         .on_conflict_do_nothing(constraint="uq_reports_reporter_match")
     )
-    created = bool(result.rowcount)
+    created = bool(rowcount(result))
 
     # Immediate-action reasons run their side effects even on a repeat report
     # (the first report may have carried a milder reason).

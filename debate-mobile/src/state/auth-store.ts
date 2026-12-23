@@ -1,7 +1,7 @@
 import * as Crypto from 'expo-crypto';
 import { create } from 'zustand';
 
-import { api, ApiError, isSuspendedError } from '@/api/client';
+import { api, ApiError } from '@/api/client';
 import type { AuthResponse } from '@/api/types';
 import { deleteItem, getItem, setItem } from '@/lib/storage';
 

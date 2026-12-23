@@ -94,13 +94,13 @@ _VERDICT_SCHEMA = types.Schema(
 _NUANCE_SCHEMA = types.Schema(
     type=types.Type.OBJECT,
     properties={
-        **_VERDICT_SCHEMA.properties,
+        **(_VERDICT_SCHEMA.properties or {}),
         "explanation": types.Schema(type=types.Type.STRING),
         "key_points": types.Schema(
             type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)
         ),
     },
-    required=["explanation", "key_points", *_VERDICT_SCHEMA.required],
+    required=["explanation", "key_points", *(_VERDICT_SCHEMA.required or [])],
 )
 
 

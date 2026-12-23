@@ -5,7 +5,7 @@ import asyncio
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.config import get_settings
-from app.db import make_engine_and_sessionmaker
+from app.db import make_engine_and_sessionmaker, rowcount
 from app.models import Topic
 
 TOPICS = [
@@ -32,7 +32,7 @@ async def main() -> None:
         )
         await session.commit()
     await engine.dispose()
-    inserted = result.rowcount
+    inserted = rowcount(result)
     print(f"seeded topics: {inserted} inserted, {len(TOPICS) - inserted} already present")
 
 

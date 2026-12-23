@@ -201,13 +201,10 @@ async def delete_user(session: AsyncSession, user_id: uuid.UUID, secret: str) ->
             select(UserDevice.device_id).where(UserDevice.user_id == user_id)
         )
     ]
-    credentials += (
-        await session.execute(
-            select(UserIdentity.provider, UserIdentity.subject).where(
-                UserIdentity.user_id == user_id
-            )
-        )
-    ).all()
+    identities = await session.execute(
+        select(UserIdentity.provider, UserIdentity.subject).where(UserIdentity.user_id == user_id)
+    )
+    credentials += [(provider, subject) for provider, subject in identities]
     if user.banned:  # or deleting the account would lift the ban
         for kind, value in credentials:
             await session.execute(

@@ -51,7 +51,8 @@ class AnthropicAnalyzer:
 
         if message.stop_reason != "end_turn":
             raise AnalysisError(f"no usable output: {message.stop_reason}")
-        text = next((b.text for b in reversed(message.content) if b.type == "text"), "")
+        texts = (b.text for b in reversed(message.content) if b.type == "text")  # type: ignore[union-attr]
+        text = next(texts, "")
         try:
             result = validate_result(json.loads(text), lines)
         except ValueError as exc:  # includes JSON and pydantic errors

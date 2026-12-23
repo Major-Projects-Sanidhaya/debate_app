@@ -23,8 +23,9 @@ websocket, reports, blocks, debate history, and the agent's moderation, transcri
 intake. `app/analysis/` runs the logical-fallacy analysis with Claude as a background task
 (`ANALYSIS_MODEL`). Postgres holds the data (Alembic
 migrations), Redis holds the queues (atomic Lua scripts). On a match it creates the
-LiveKit room, writes its metadata and mints both tokens. `match_found` delivery is
-in-process, so run a single replica.
+LiveKit room, writes its metadata and mints both tokens. `match_found` goes through Redis
+pub/sub, so the two users may be on different replicas. The container entrypoint still runs
+the migrations, so read `DEPLOY.md` before starting more than one.
 
 **debate-agent** — LiveKit Agents worker with no HTTP surface; it dials out. It joins
 every room as the hidden participant `fc-agent`, transcribes with Deepgram, extracts and
@@ -86,11 +87,13 @@ debate-api's `POSTGRES_URL`.
 
 ## Test
 
+GitHub Actions runs these per service, only when its folder changes (`.github/workflows/`).
+
 | Service | Command | Needs |
 |---|---|---|
-| debate-api | `.venv/bin/pytest` and `.venv/bin/ruff check .` | Docker running (testcontainers) |
-| debate-agent | `.venv/bin/pytest` | nothing; all external services are faked |
-| debate-mobile | `npx tsc --noEmit` and `npm test` | `npm install`; tests cover plain modules only, no UI |
+| debate-api | `.venv/bin/pytest`, `.venv/bin/ruff check .` and `.venv/bin/mypy` | Docker running (testcontainers) |
+| debate-agent | `.venv/bin/pytest`, `.venv/bin/ruff check .` and `.venv/bin/mypy` | `pip install -r requirements-dev.txt`; all external services are faked |
+| debate-mobile | `npm run lint`, `npx tsc --noEmit` and `npm test` | `npm install`; tests cover plain modules only, no UI |
 | debate-web-demo | by hand | — |
 | debate-infra | `docker compose ps` shows every service healthy | — |
 

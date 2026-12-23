@@ -337,7 +337,10 @@ claim cache (repeated talking points across matches are free).
 ## Tests
 
 ```sh
+pip install -r requirements-dev.txt
 pytest
+ruff check .
+mypy
 ```
 
 267 tests, all external services mocked (no API keys needed). Covers:

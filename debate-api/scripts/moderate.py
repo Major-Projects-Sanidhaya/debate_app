@@ -17,7 +17,7 @@ import redis.asyncio as aioredis
 from sqlalchemy import delete, select, update
 
 from app.config import get_settings
-from app.db import make_engine_and_sessionmaker
+from app.db import make_engine_and_sessionmaker, rowcount
 from app.models import BannedCredential, ModerationEvent, Report, User
 
 
@@ -81,7 +81,7 @@ async def show_transcript(match_id: str) -> None:
             seg = json.loads(raw)
             print(f"[{seg.get('ts', 0):>12.2f}] {seg.get('stance', '?'):<4} {seg.get('text', '')}")
         except json.JSONDecodeError:
-            print(f"(unparseable) {raw}")
+            print(f"(unparseable) {raw!r}")
 
 
 async def set_banned(session, user_id: str, banned: bool) -> None:
@@ -89,7 +89,7 @@ async def set_banned(session, user_id: str, banned: bool) -> None:
     if not banned:  # an account deleted while banned left these behind
         await session.execute(delete(BannedCredential).where(BannedCredential.user_id == user_id))
     await session.commit()
-    if result.rowcount:
+    if rowcount(result):
         print(f"user {user_id} banned={banned}")
     else:
         sys.exit(f"user {user_id} not found")

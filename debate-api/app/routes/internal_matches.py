@@ -19,6 +19,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_session
+from app.db import rowcount
 from app.models import FactCheck, Match, TranscriptSegment, User
 
 logger = structlog.get_logger(__name__)
@@ -142,6 +143,6 @@ async def store_fact_check(
         "fact_check_stored",
         match_id=str(match_id),
         request_id=str(body.request_id),
-        created=bool(result.rowcount),
+        created=bool(rowcount(result)),
     )
     return Response(status_code=204)

@@ -102,9 +102,11 @@ async def sign_out(body: DeviceIn, session: AsyncSession = Depends(get_session))
     if device is None:
         return Response(status_code=204)
     user = await session.get(User, device.user_id)
+    assert user is not None  # foreign key
     if user.banned:
         raise HTTPException(status_code=403, detail="account_suspended")
-    if not await session.scalar(select(UserIdentity).where(UserIdentity.user_id == user.id)):
+    linked = select(UserIdentity).where(UserIdentity.user_id == user.id)
+    if not await session.scalar(linked):
         # A guest has no other way back to their history.
         raise HTTPException(status_code=409, detail="not signed in")
     await session.delete(device)
