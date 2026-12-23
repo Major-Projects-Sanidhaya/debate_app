@@ -1,6 +1,6 @@
 # Deploying debate-agent to Railway + LiveKit Cloud
 
-The worker has no HTTP surface. It **dials out** to LiveKit over a websocket and
+The worker has no public HTTP surface. It **dials out** to LiveKit over a websocket and
 receives jobs on that connection, so it needs no inbound ports, no public
 domain, and no port forwarding. That is also why you can run it from your Mac
 against LiveKit Cloud before deploying anything — start there.
@@ -54,7 +54,8 @@ Redis instance.
    - **Build**: Dockerfile autodetected. No build command.
    - **Networking**: **do not generate a domain.** This is a worker, not a
      server; there is nothing to route to it.
-   - **Healthcheck**: leave empty — there is no HTTP endpoint to probe. Railway
+   - **Healthcheck**: leave empty. Port 9108 serves only Prometheus metrics, on the
+     private network ([MONITORING.md](../MONITORING.md)). Railway
      considers the service healthy while the process stays up.
 3. **Variables**:
 
@@ -71,6 +72,8 @@ Redis instance.
    | `INTERNAL_API_URL` | `https://<debate-api-domain>` |
    | `INTERNAL_API_KEY` | **exactly** debate-api's value |
    | `MODERATION_TEST_PHRASE` | leave **unset** in production |
+   | `LLM_DAILY_BUDGET_USD` | e.g. `10`; empty means no limit. See [MONITORING.md](../MONITORING.md#daily-llm-budget) |
+   | `SENTRY_DSN` | optional, see [MONITORING.md](../MONITORING.md#sentry) |
 
    Using `LLM_PROVIDER=gemini` instead? Set `GEMINI_API_KEY` and drop
    `ANTHROPIC_API_KEY` — only the selected provider's key is required.
@@ -156,8 +159,8 @@ problem and exits 1 before connecting to anything:
 
 It refuses to start when, with `ENV=production`: `LIVEKIT_API_KEY` is missing or
 still `devkey`, `LIVEKIT_API_SECRET` is still the dev default, `DEEPGRAM_API_KEY`
-is unset, `INTERNAL_API_KEY` is unset or the dev default, or the selected
-provider's key is unset.
+is unset, `INTERNAL_API_KEY` is unset or the dev default, `LLM_DAILY_BUDGET_USD` is
+set but not an amount, or the selected provider's key is unset.
 
 | Symptom | Likely cause |
 |---|---|
@@ -168,7 +171,7 @@ provider's key is unset.
 | `moderation_event_dropped` with a connection error | `INTERNAL_API_URL` wrong, or missing the `https://` scheme |
 | `gemini_quota` warnings | free-tier AI Studio limits; switch to a paid key or `LLM_PROVIDER=anthropic` |
 
-**Cost note.** The worker holds an STT stream open for the length of every
+**Cost note.** `LLM_DAILY_BUDGET_USD` caps the LLM part. The worker holds an STT stream open for the length of every
 debate, so Deepgram is the recurring cost driver, not the LLM calls (those are
 rate-limited by the cooldowns, the per-user `NUANCE_DAILY_LIMIT` and the 72h claim cache).
 

@@ -102,11 +102,20 @@ To force a specific address: `LAN_IP=192.168.1.42 make up`.
 make monitoring    # core services + prometheus + grafana
 ```
 
-- **Prometheus** — <http://localhost:9090>. Scrapes the FastAPI app at
-  `host.docker.internal:8000/metrics`, i.e. debate-api running on your Mac on
-  port 8000. Until the api is up, that target shows DOWN — expected.
+- **Prometheus** — <http://localhost:9090>. Scrapes debate-api on port 8000 and
+  debate-agent on port 9108 of your Mac. Until they run, their targets show DOWN
+  and `ApiDown` fires — expected.
 - **Grafana** — <http://localhost:3000>, login `admin`/`admin`. The
-  Prometheus datasource is pre-provisioned; no setup needed.
+  Prometheus datasource and four dashboards (folder *Debate*) are pre-provisioned.
+
+The alert rules are in `monitoring/alerts.yml`. After changing them, run their tests:
+
+```sh
+cd monitoring && docker run --rm -v "$PWD:/m" -w /m --entrypoint promtool \
+  prom/prometheus test rules alerts.test.yml
+```
+
+Production uses the same files with Grafana Cloud: see [MONITORING.md](../MONITORING.md).
 
 `make down` stops the monitoring containers too.
 

@@ -192,6 +192,8 @@ Connect record, or the app record doesn't exist yet. Both are Step 3a.
 Local development is unchanged: `.env` still holds your LAN URL, and
 `npx expo start` / `npx expo run:ios` work exactly as before.
 
+Error reports are optional: set `SENTRY_DSN` for the build, see [MONITORING.md](../MONITORING.md#sentry).
+
 ---
 
 ## Before a real public release

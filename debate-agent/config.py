@@ -11,6 +11,8 @@ from dataclasses import dataclass
 
 import structlog
 
+from spend import BUDGET_VAR, parse_budget
+
 logger = structlog.get_logger(__name__)
 
 DEV_LIVEKIT_KEY = "devkey"
@@ -56,6 +58,7 @@ class AgentConfig:
     anthropic_api_key: str = ""
     xai_api_key: str = ""
     internal_api_key: str = ""
+    llm_daily_budget: str = ""
 
     @classmethod
     def from_env(cls) -> "AgentConfig":
@@ -70,6 +73,7 @@ class AgentConfig:
             anthropic_api_key=_env("ANTHROPIC_API_KEY"),
             xai_api_key=_env("XAI_API_KEY"),
             internal_api_key=_env("INTERNAL_API_KEY"),
+            llm_daily_budget=_env(BUDGET_VAR),
         )
 
     @property
@@ -110,6 +114,11 @@ class AgentConfig:
                 "INTERNAL_API_KEY is not set — moderation events would be rejected "
                 "by debate-api (it must match debate-api's INTERNAL_API_KEY)"
             )
+
+        try:
+            parse_budget(self.llm_daily_budget)
+        except ValueError:
+            problems.append(f"{BUDGET_VAR} must be an amount in dollars, such as 10")
 
         # The provider that is actually selected is the only one that needs a key.
         key_var = PROVIDER_KEY_VARS.get(self.llm_provider)

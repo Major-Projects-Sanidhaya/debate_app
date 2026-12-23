@@ -12,6 +12,8 @@ import time
 
 import structlog
 
+import metrics
+
 from moderation.classifier import VIDEO_CATEGORY_MAP, classify_frame, classify_text
 from moderation.config import MAX_EXCERPT_CHARS, ModerationConfig
 
@@ -138,6 +140,7 @@ class Moderator:
         latency: "float | None" = None,
     ) -> None:
         ts = int(self._clock())
+        metrics.moderation_event(source, category, severity)
         # Log metadata only — never frame bytes, and never transcript text.
         logger.warning(
             "moderation_violation",

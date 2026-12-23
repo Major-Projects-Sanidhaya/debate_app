@@ -28,11 +28,13 @@ from livekit.agents import (
 )
 from livekit.plugins import deepgram
 
+import metrics
 from config import (
     DRAIN_TIMEOUT_SECONDS,
     IO_DRAIN_TIMEOUT_SECONDS,
     AgentConfig,
 )
+from error_reporting import init_sentry, tag_match
 from live_transcript import (
     AudioClock,
     TranscriptFeed,
@@ -48,8 +50,11 @@ from moderation.moderator import Moderator
 from nuance_limit import NuanceDailyLimit, nuance_daily_limit_from_env
 from pipeline.cache import ClaimCache
 from pipeline.models import parse_room_metadata
+from pipeline.pricing import MODEL_PRICES
 from pipeline.providers import get_provider
+from pipeline.usage import set_usage_listener
 from session import DebateSession, stance_of
+from spend import DailySpend, SpendCollector, budget_from_env
 from transcript import RollingTranscript, TranscriptMirror
 
 # livekit-agents owns the stdlib root logger (JSON in `start` mode); adding our
@@ -58,10 +63,19 @@ from transcript import RollingTranscript, TranscriptMirror
 configure_logging(configure_stdlib=False)
 logger = structlog.get_logger("debate-agent")
 
+# At import, because every debate's process imports this module again.
+init_sentry(
+    (os.getenv("SENTRY_DSN") or "").strip(),
+    service="debate-agent",
+    environment=(os.getenv("ENV") or "development").strip(),
+    release=(os.getenv("SENTRY_RELEASE") or os.getenv("RAILWAY_GIT_COMMIT_SHA") or "").strip(),
+)
+
 AGENT_IDENTITY = "fc-agent"
 DATA_TOPIC = "fact_check"
 TRANSCRIPT_TOPIC = "transcript"
 STT_SAMPLE_RATE = 16000
+REDIS_URL = os.getenv("REDIS_URL") or "redis://localhost:6379/0"
 
 
 async def request_fnc(req: JobRequest) -> None:
@@ -82,6 +96,7 @@ async def entrypoint(ctx: JobContext) -> None:
 
     meta = parse_room_metadata(ctx.room.metadata, room_name=ctx.room.name)
     structlog.contextvars.bind_contextvars(room=ctx.room.name, match_id=meta.match_id)
+    tag_match(meta.match_id)
     logger.info(
         "joined_room",
         topic=meta.topic,
@@ -90,9 +105,12 @@ async def entrypoint(ctx: JobContext) -> None:
         user_con=meta.user_con,
     )
 
-    redis_client = aioredis.from_url(
-        os.getenv("REDIS_URL", "redis://localhost:6379/0"), decode_responses=True
-    )
+    # Long-lived loops, the per-track ones included: they never finish on their
+    # own, so shutdown cancels them outright.
+    stream_tasks: "list[asyncio.Task]" = []
+    stream_tasks.append(asyncio.create_task(metrics.room_heartbeat(ctx.room.name)))
+
+    redis_client = aioredis.from_url(REDIS_URL, decode_responses=True)
     provider = get_provider()  # LLM_PROVIDER env: anthropic (default) | gemini | grok
     logger.info(
         "llm_provider_selected",
@@ -124,6 +142,23 @@ async def entrypoint(ctx: JobContext) -> None:
         io_tasks.add(task)
         task.add_done_callback(io_tasks.discard)
 
+    budget = budget_from_env()
+    spend = DailySpend(redis_client, budget)
+
+    def on_llm_usage(model: str, usage: dict) -> None:
+        cost = metrics.llm_call(model, usage)
+        if cost:
+            spawn_io(spend.add(cost))
+
+    set_usage_listener(on_llm_usage)
+    if budget is not None:
+        for model in {provider.extraction_model, provider.verification_model} - set(MODEL_PRICES):
+            logger.warning(
+                "llm_budget_blind",
+                model=model,
+                hint="no price in pipeline/pricing.py, so its cost never counts to the budget",
+            )
+
     internal_client = InternalModerationClient(
         mod_config.internal_api_url, mod_config.internal_api_key
     )
@@ -137,6 +172,7 @@ async def entrypoint(ctx: JobContext) -> None:
         mirror=TranscriptMirror(redis_client, meta.match_id),
         publish=publish,
         nuance_limit=NuanceDailyLimit(redis_client, nuance_daily_limit_from_env()),
+        spend=spend,
         on_verdict=lambda record: spawn_io(
             internal_client.post_fact_check(meta.match_id, record)
         ),
@@ -183,9 +219,6 @@ async def entrypoint(ctx: JobContext) -> None:
         send_transcript, on_final=flusher.add, first_seq=1 + base_ms // 100
     )
 
-    # Long-lived per-track loops: they never finish on their own, so shutdown
-    # cancels them outright.
-    stream_tasks: "list[asyncio.Task]" = []
     transcribing_sids: "set[str]" = set()
     moderating_sids: "set[str]" = set()
 
@@ -205,10 +238,12 @@ async def entrypoint(ctx: JobContext) -> None:
         stt_stream = stt_impl.stream()
         audio = rtc.AudioStream(track, sample_rate=STT_SAMPLE_RATE, num_channels=1)
         clock = AudioClock(now_ms)
+        meter = metrics.SttMeter()
 
         async def pump() -> None:
             async for frame_event in audio:
                 clock.on_frame(frame_event.frame.duration)
+                meter.add(frame_event.frame.duration)
                 stt_stream.push_frame(frame_event.frame)
             stt_stream.end_input()
 
@@ -230,6 +265,7 @@ async def entrypoint(ctx: JobContext) -> None:
             )
         finally:
             pump_task.cancel()
+            meter.flush()
             await stt_stream.aclose()
             await audio.aclose()
 
@@ -361,7 +397,10 @@ async def entrypoint(ctx: JobContext) -> None:
 
     # STT is constructed and track handlers are live: announce readiness.
     await publish({"type": "agent_ready"})
-    logger.info("agent_ready")
+    waited = time.time() - (ctx.job.room.creation_time_ms / 1000 or ctx.job.room.creation_time)
+    logger.info("agent_ready", seconds_since_room_created=round(waited, 2))
+    if base_ms == 0:  # not after a restart, when the room is old
+        metrics.agent_ready(max(0.0, waited))
 
 
 if __name__ == "__main__":
@@ -375,6 +414,9 @@ if __name__ == "__main__":
         livekit_url=_config.livekit_url,
         llm_provider=_config.llm_provider,
     )
+
+    metrics.start_server()
+    metrics.REGISTRY.register(SpendCollector(REDIS_URL, budget_from_env()))
 
     cli.run_app(
         WorkerOptions(

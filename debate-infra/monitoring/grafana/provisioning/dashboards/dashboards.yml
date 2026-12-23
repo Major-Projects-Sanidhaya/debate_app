@@ -1,0 +1,9 @@
+apiVersion: 1
+
+# The JSON files are the source: edit in Grafana, export, and save over the file.
+providers:
+  - name: debate
+    folder: Debate
+    type: file
+    options:
+      path: /etc/grafana/dashboards

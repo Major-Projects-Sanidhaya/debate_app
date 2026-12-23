@@ -101,6 +101,12 @@ class Settings(BaseSettings):
     internal_api_key: str = "dev_internal_key_change_me"
     cors_origins: str = "*"
 
+    # Error reports. Off without a DSN.
+    sentry_dsn: str = ""
+    sentry_release: str = Field(
+        default="", validation_alias=AliasChoices("sentry_release", "railway_git_commit_sha")
+    )
+
     # Fallacy analysis. Without a key it is off (503); everything else works.
     anthropic_api_key: str = ""
     analysis_model: str = "claude-sonnet-5-6"

@@ -33,6 +33,7 @@ from pipeline.llm_json import (
 )
 from pipeline.models import PipelineError, Verdict
 from pipeline.providers.base import LLMProvider
+from pipeline.usage import record_usage
 from pipeline.verification import (
     QUICK_TIMEOUT_SECONDS,
     VerifyJob,
@@ -268,7 +269,7 @@ class GrokProvider(LLMProvider):
             logger.warning("extraction_api_error", error=repr(exc))
             raise PipelineError("The fact-checker is unavailable right now.") from exc
 
-        usage = _usage_dict(response)
+        usage = record_usage(self._grok_extraction_model, _usage_dict(response))
         try:
             data = json.loads(_message_text(response) or "")
             claims_raw = data.get("claims") if isinstance(data, dict) else None
@@ -312,7 +313,7 @@ class GrokProvider(LLMProvider):
                 "search_parameters": {**_SEARCH_PARAMETERS, "max_search_results": max_results}
             },
         )
-        usage = _usage_dict(grounded)
+        usage = record_usage(self.verification_model, _usage_dict(grounded))
         text = _message_text(grounded)
         try:
             data = job.validate(parse_json_object(text))
@@ -331,7 +332,7 @@ class GrokProvider(LLMProvider):
                 max_tokens=max_tokens,
                 response_format={"type": "json_object"},
             )
-            usage = add_usage(usage, _usage_dict(reask))
+            usage = add_usage(usage, record_usage(self.verification_model, _usage_dict(reask)))
             try:
                 data = job.validate(parse_json_object(_message_text(reask)))
             except (json.JSONDecodeError, ValueError) as exc2:
@@ -398,7 +399,7 @@ class GrokProvider(LLMProvider):
         except openai.APIError as exc:
             logger.warning("complete_json_api_error", error=repr(exc))
             raise PipelineError("The model is unavailable right now.") from exc
-        usage = _usage_dict(response)
+        usage = record_usage(model or self.verification_model, _usage_dict(response))
         try:
             return parse_json_object(_message_text(response)), usage
         except (json.JSONDecodeError, ValueError) as exc:

@@ -21,6 +21,13 @@ const BUNDLE_ID = 'com.REPLACEME.debate';
 // Google sign-in is optional. iOS needs the client id, reversed, as a URL scheme.
 const GOOGLE_IOS_CLIENT_ID = process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID;
 
+// Source maps make Sentry's stack traces readable. Uploading them needs all three of
+// SENTRY_ORG, SENTRY_PROJECT and SENTRY_AUTH_TOKEN at build time.
+const SENTRY_DSN = process.env.SENTRY_DSN;
+const SENTRY_ORG = process.env.SENTRY_ORG;
+const SENTRY_PROJECT = process.env.SENTRY_PROJECT;
+const SENTRY_AUTH_TOKEN = process.env.SENTRY_AUTH_TOKEN;
+
 export default {
   expo: {
     // Display name under the icon. Placeholder — change freely.
@@ -92,7 +99,13 @@ export default {
         },
       ],
       'expo-web-browser',
+      ...(SENTRY_ORG && SENTRY_PROJECT && SENTRY_AUTH_TOKEN
+        ? [['@sentry/react-native/expo', { organization: SENTRY_ORG, project: SENTRY_PROJECT }]]
+        : []),
     ],
+
+    // Read by src/lib/error-reporting.ts. A DSN is not a secret; the token above is.
+    extra: { sentryDsn: SENTRY_DSN || undefined },
 
     experiments: {
       typedRoutes: true,
@@ -100,7 +113,7 @@ export default {
     },
 
     // NOTE: `eas init` will print a projectId and ask you to add it here —
-    // it can auto-edit app.json but not app.config.js. Uncomment and paste:
-    // extra: { eas: { projectId: 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx' } },
+    // it can auto-edit app.json but not app.config.js. Paste it into
+    // `extra` above: eas: { projectId: 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx' }
   },
 };

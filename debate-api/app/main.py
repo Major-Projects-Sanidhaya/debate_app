@@ -1,4 +1,5 @@
 import asyncio
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -8,16 +9,20 @@ import structlog
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from prometheus_fastapi_instrumentator import Instrumentator
+from sentry_sdk.integrations.fastapi import FastApiIntegration
+from sentry_sdk.integrations.starlette import StarletteIntegration
 
 from app.analysis.analyzer import AnthropicAnalyzer
 from app.analysis.runner import AnalysisRunner
 from app.config import Settings, get_settings
 from app.db import make_engine_and_sessionmaker
+from app.error_reporting import UUID, init_sentry, tag_match
 from app.identity import IdentityService
 from app.livekit_rooms import make_livekit_api
 from app.logging_config import configure_logging
 from app.matchmaking import Matchmaker
 from app.retention import purge_loop
+from app.room_monitor import RoomMonitor
 from app.routes import (
     account,
     auth_routes,
@@ -33,6 +38,8 @@ from app.ws import router as ws_router
 
 logger = structlog.get_logger(__name__)
 
+_MATCH_PATH = re.compile(rf"/(?:matches|debates)/({UUID})")
+
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     configure_logging()
@@ -40,6 +47,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Fatal, before anything binds a port: never serve production traffic with
     # development credentials.
     settings.enforce_production_guards()
+    init_sentry(
+        settings.sentry_dsn,
+        service="debate-api",
+        environment=settings.env,
+        release=settings.sentry_release,
+        integrations=(StarletteIntegration(), FastApiIntegration()),
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -65,10 +79,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         purge_task = asyncio.create_task(
             purge_loop(sessionmaker, settings.transcript_retention_days)
         )
+        room_task = asyncio.create_task(RoomMonitor(lkapi).run())
         logger.info("startup", analysis_enabled=app.state.analysis is not None)
         yield
         purge_task.cancel()
-        await asyncio.gather(purge_task, return_exceptions=True)
+        room_task.cancel()
+        await asyncio.gather(purge_task, room_task, return_exceptions=True)
         if app.state.analysis is not None:
             await app.state.analysis.aclose()
         await app.state.identities.aclose()
@@ -94,6 +110,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         structlog.contextvars.clear_contextvars()
         request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
         structlog.contextvars.bind_contextvars(request_id=request_id)
+        if match := _MATCH_PATH.search(request.url.path):
+            tag_match(match[1])
         start = time.perf_counter()
         response = await call_next(request)
         if request.url.path not in ("/metrics", "/healthz"):

@@ -1,0 +1,212 @@
+# promtool test rules alerts.test.yml
+rule_files:
+  - alerts.yml
+evaluation_interval: 1m
+tests:
+  - name: API stops answering
+    interval: 1m
+    input_series:
+      - series: 'up{job="debate-api", instance="a"}'
+        values: '1 1 1 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ApiDown
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: ApiDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ApiDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: debate-api, instance: a}
+            exp_annotations:
+              summary: "debate-api does not answer metric scrapes"
+              runbook: "MONITORING.md#apidown"
+
+  - name: API is not scraped at all
+    interval: 1m
+    input_series:
+      - series: 'up{job="debate-agent"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ApiDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: debate-api}
+            exp_annotations:
+              summary: "debate-api does not answer metric scrapes"
+              runbook: "MONITORING.md#apidown"
+
+  - name: a tenth of requests fail
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="debate-api", handler="/topics", method="GET", status="2xx"}'
+        values: '0+9x20'
+      - series: 'http_requests_total{job="debate-api", handler="/topics", method="GET", status="5xx"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ApiErrorRateHigh
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "10% of API requests fail with a 5xx"
+              runbook: "MONITORING.md#apierrorratehigh"
+
+  - name: a few in a hundred fail
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="debate-api", handler="/topics", method="GET", status="2xx"}'
+        values: '0+97x20'
+      - series: 'http_requests_total{job="debate-api", handler="/topics", method="GET", status="5xx"}'
+        values: '0+3x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ApiErrorRateHigh
+        exp_alerts: []
+
+  - name: one failure on a quiet night
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="debate-api", handler="/topics", method="GET", status="2xx"}'
+        values: '0 0 1 1 1 1 1'
+      - series: 'http_requests_total{job="debate-api", handler="/topics", method="GET", status="5xx"}'
+        values: '0 0 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ApiErrorRateHigh
+        exp_alerts: []
+
+  - name: failing health checks are ApiDown's business
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="debate-api", handler="/topics", method="GET", status="2xx"}'
+        values: '0+1x20'
+      - series: 'http_requests_total{job="debate-api", handler="/healthz", method="GET", status="5xx"}'
+        values: '0+5x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ApiErrorRateHigh
+        exp_alerts: []
+
+  - name: two replicas see the same room
+    interval: 1m
+    input_series:
+      - series: 'debate_rooms_without_agent{job="debate-api", instance="a"}'
+        values: '0 1 0'
+      - series: 'debate_rooms_without_agent{job="debate-api", instance="b"}'
+        values: '0 1 0'
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: RoomWithoutAgent
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: RoomWithoutAgent
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "1 debate(s) without fact checks and moderation"
+              runbook: "MONITORING.md#roomwithoutagent"
+      - eval_time: 2m
+        alertname: RoomWithoutAgent
+        exp_alerts: []
+
+  - name: LiveKit can't be asked
+    interval: 1m
+    input_series:
+      - series: 'debate_rooms_without_agent{job="debate-api", instance="a"}'
+        values: 'NaN NaN'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: RoomWithoutAgent
+        exp_alerts: []
+
+  - name: slow nuance checks don't hide behind quick ones
+    interval: 1m
+    input_series:
+      - series: 'debate_agent_fact_check_seconds_bucket{job="debate-agent", depth="nuance", le="30.0"}'
+        values: '0+0x40'
+      - series: 'debate_agent_fact_check_seconds_bucket{job="debate-agent", depth="nuance", le="45.0"}'
+        values: '0+0x40'
+      - series: 'debate_agent_fact_check_seconds_bucket{job="debate-agent", depth="nuance", le="60.0"}'
+        values: '0+1x40'
+      - series: 'debate_agent_fact_check_seconds_bucket{job="debate-agent", depth="nuance", le="90.0"}'
+        values: '0+1x40'
+      - series: 'debate_agent_fact_check_seconds_bucket{job="debate-agent", depth="nuance", le="+Inf"}'
+        values: '0+1x40'
+      - series: 'debate_agent_fact_check_seconds_count{job="debate-agent", depth="nuance"}'
+        values: '0+1x40'
+      - series: 'debate_agent_fact_check_seconds_bucket{job="debate-agent", depth="quick", le="30.0"}'
+        values: '0+50x40'
+      - series: 'debate_agent_fact_check_seconds_bucket{job="debate-agent", depth="quick", le="45.0"}'
+        values: '0+50x40'
+      - series: 'debate_agent_fact_check_seconds_bucket{job="debate-agent", depth="quick", le="60.0"}'
+        values: '0+50x40'
+      - series: 'debate_agent_fact_check_seconds_bucket{job="debate-agent", depth="quick", le="90.0"}'
+        values: '0+50x40'
+      - series: 'debate_agent_fact_check_seconds_bucket{job="debate-agent", depth="quick", le="+Inf"}'
+        values: '0+50x40'
+      - series: 'debate_agent_fact_check_seconds_count{job="debate-agent", depth="quick"}'
+        values: '0+50x40'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: FactCheckSlow
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: FactCheckSlow
+        exp_alerts:
+          - exp_labels: {severity: warning, depth: nuance}
+            exp_annotations:
+              summary: "p95 of nuance fact checks is 59.25s"
+              runbook: "MONITORING.md#factcheckslow"
+
+  - name: too few checks to judge
+    interval: 1m
+    input_series:
+      - series: 'debate_agent_fact_check_seconds_bucket{job="debate-agent", depth="nuance", le="30.0"}'
+        values: '0+0x40'
+      - series: 'debate_agent_fact_check_seconds_bucket{job="debate-agent", depth="nuance", le="45.0"}'
+        values: '0+0x40'
+      - series: 'debate_agent_fact_check_seconds_bucket{job="debate-agent", depth="nuance", le="60.0"}'
+        values: '0 0 0 1x37'
+      - series: 'debate_agent_fact_check_seconds_bucket{job="debate-agent", depth="nuance", le="90.0"}'
+        values: '0 0 0 1x37'
+      - series: 'debate_agent_fact_check_seconds_bucket{job="debate-agent", depth="nuance", le="+Inf"}'
+        values: '0 0 0 1x37'
+      - series: 'debate_agent_fact_check_seconds_count{job="debate-agent", depth="nuance"}'
+        values: '0 0 0 1x37'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: FactCheckSlow
+        exp_alerts: []
+
+  - name: budget reached, two workers report the same total
+    interval: 1m
+    input_series:
+      - series: 'debate_agent_llm_spend_today_usd{job="debate-agent", instance="a"}'
+        values: '9 10.5'
+      - series: 'debate_agent_llm_spend_today_usd{job="debate-agent", instance="b"}'
+        values: '9 10.5'
+      - series: 'debate_agent_llm_daily_budget_usd{job="debate-agent", instance="a"}'
+        values: '10x5'
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: LlmBudgetReached
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: LlmBudgetReached
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "LLM spend today is $10.50, at or above LLM_DAILY_BUDGET_USD"
+              runbook: "MONITORING.md#llmbudgetreached"
+
+  - name: no budget set
+    interval: 1m
+    input_series:
+      - series: 'debate_agent_llm_spend_today_usd{job="debate-agent", instance="a"}'
+        values: '500x5'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: LlmBudgetReached
+        exp_alerts: []

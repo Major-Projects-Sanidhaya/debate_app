@@ -29,6 +29,10 @@ class FakeRedis:
         self.store[key] = int(self.store.get(key, 0)) + 1
         return self.store[key]
 
+    async def incrbyfloat(self, key, value):
+        self.store[key] = float(self.store.get(key, 0)) + value
+        return self.store[key]
+
     async def rpush(self, key, value):
         self.lists.setdefault(key, []).append(value)
 

@@ -13,6 +13,9 @@ Five folders, one git repo. Trust the code over the READMEs.
   (cooldowns, single-flight slots and window constants in `debate-agent/session.py`) alone
   unless asked.
 - A model id that 404s must surface as an error. Never substitute another model.
+- Nothing a user said and no device id may reach Sentry or a metric label. Sentry reports are
+  rebuilt from an allowlist (`error_reporting.py`, the app's `scrub-event.ts`); metric labels take
+  values from short fixed lists only.
 - Never commit `.env`. Every service that needs one has a `.env.example`.
 
 ## Services
@@ -27,7 +30,9 @@ LiveKit room, writes its metadata and mints both tokens. `match_found` goes thro
 pub/sub, so the two users may be on different replicas. The container entrypoint still runs
 the migrations, so read `DEPLOY.md` before starting more than one.
 
-**debate-agent** — LiveKit Agents worker with no HTTP surface; it dials out. It joins
+**debate-agent** — LiveKit Agents worker with no public HTTP surface; it dials out. Each debate
+runs in its own process, so metrics go through `metrics.py`, which passes them to the main process
+for `/metrics` on port 9108. It joins
 every room as the hidden participant `fc-agent`, transcribes with Deepgram, extracts and
 verifies claims with an LLM, publishes verdicts and live captions on the data channel, and
 posts moderation events, transcripts and verdicts to debate-api. `LLM_PROVIDER` picks `anthropic` (default), `gemini` or
@@ -45,7 +50,8 @@ there. `EXPO_PUBLIC_*` values are inlined at build time.
 demoing a full debate in two browser profiles on one laptop. Not a reference client.
 
 **debate-infra** — Docker Compose for local Postgres 16, Redis 7 and LiveKit, plus
-optional Prometheus and Grafana. `make up` renders `livekit.yaml` with the Mac's LAN IP;
+optional Prometheus and Grafana with dashboards and alert rules (`monitoring/`, also used by Grafana
+Cloud: [MONITORING.md](MONITORING.md)). `make up` renders `livekit.yaml` with the Mac's LAN IP;
 re-run `make down && make up` after changing networks or media will not flow.
 
 ## Versions actually used
@@ -95,7 +101,7 @@ GitHub Actions runs these per service, only when its folder changes (`.github/wo
 | debate-agent | `.venv/bin/pytest`, `.venv/bin/ruff check .` and `.venv/bin/mypy` | `pip install -r requirements-dev.txt`; all external services are faked |
 | debate-mobile | `npm run lint`, `npx tsc --noEmit` and `npm test` | `npm install`; tests cover plain modules only, no UI |
 | debate-web-demo | by hand | — |
-| debate-infra | `docker compose ps` shows every service healthy | — |
+| debate-infra | `docker compose ps` shows every service healthy; `promtool test rules` for the alerts (command in its README) | Docker |
 
 Checks against real services (the first two cost money or need keys):
 

@@ -12,7 +12,7 @@ WORKDIR /srv
 COPY requirements.txt ./
 RUN pip install -r requirements.txt
 
-COPY agent.py config.py live_transcript.py logging_config.py nuance_limit.py session.py transcript.py ./
+COPY *.py ./
 COPY pipeline ./pipeline
 COPY moderation ./moderation
 COPY scripts ./scripts
@@ -21,6 +21,7 @@ RUN useradd --create-home appuser
 USER appuser
 
 # The worker dials OUT to LiveKit and receives jobs over that connection —
-# there is nothing to expose and no public domain to attach.
+# it needs no public domain. 9108 serves /metrics, on the private network only.
+EXPOSE 9108
 # `start` is production mode (`dev` adds hot-reload and dev defaults).
 CMD ["python", "agent.py", "start"]

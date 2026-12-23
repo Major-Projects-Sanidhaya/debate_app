@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 import structlog
 
+import metrics
 from pipeline.cache import ClaimCache
 from pipeline.models import PipelineError, RoomMeta
 from pipeline.normalize import claim_hash
@@ -79,6 +80,7 @@ class DebateSession:
         publish,  # async (dict) -> None; broadcast on the fact_check topic
         mirror: "TranscriptMirror | None" = None,
         nuance_limit=None,  # NuanceDailyLimit; None means no daily cap
+        spend=None,  # DailySpend; None means no budget
         on_verdict=None,  # sync (dict) -> None; persists each published verdict
         clock=time.time,
     ):
@@ -89,6 +91,7 @@ class DebateSession:
         self._publish = publish
         self._mirror = mirror
         self._nuance_limit = nuance_limit
+        self._spend = spend
         self._on_verdict = on_verdict
         self._clock = clock
 
@@ -122,31 +125,31 @@ class DebateSession:
             await self._handle_nuance_request(request_id, identity, name, message.get("claim"))
             return
         if depth not in (None, "quick"):
-            await self._error(request_id, "That kind of fact-check isn't supported.")
+            await self._reject(request_id, "That kind of fact-check isn't supported.")
             return
 
         now = self._clock()
 
         requester_stance = stance_of(identity, name, self.meta)
         if requester_stance is None:
-            await self._error(request_id, "Only debate participants can request fact-checks.")
+            await self._reject(request_id, "Only debate participants can request fact-checks.")
             return
 
         last = self._last_request_ts.get(identity)
         if last is not None and now - last < REQUEST_COOLDOWN_SECONDS:
-            await self._error(
+            await self._reject(
                 request_id, "Please wait a few seconds between fact-check requests."
             )
             return
 
         if self._inflight:
-            await self._error(request_id, "A fact-check is already running for this debate.")
+            await self._reject(request_id, "A fact-check is already running for this debate.")
             return
 
         target_stance = opposite(requester_stance)
         window = self.transcript.window_text(target_stance, ON_DEMAND_WINDOW_SECONDS, now)
         if not window:
-            await self._error(
+            await self._reject(
                 request_id, "Your opponent hasn't said anything to check in the last 30 seconds."
             )
             return
@@ -183,8 +186,8 @@ class DebateSession:
         verdict), otherwise of the opponent's most recent checkable claim."""
         now = self._clock()
 
-        async def reject(text: str) -> None:
-            await self._error(request_id, text, depth="nuance")
+        async def reject(text: str, outcome: str = "rejected") -> None:
+            await self._reject(request_id, text, depth="nuance", outcome=outcome)
 
         requester_stance = stance_of(identity, name, self.meta)
         if requester_stance is None:
@@ -222,12 +225,28 @@ class DebateSession:
 
         self._nuance_inflight = True  # before the first await below
         try:
+            if self._spend is not None:
+                try:
+                    over_budget = await self._spend.budget_reached()
+                except Exception as exc:
+                    logger.warning("llm_budget_check_failed", error=repr(exc))
+                    await reject("Fact check with nuance is unavailable right now.", "failed")
+                    return
+                if over_budget:
+                    logger.warning("nuance_refused_over_budget")
+                    await reject(
+                        "Fact checks with nuance are paused until midnight UTC: today's budget "
+                        "for them is used up. Quick fact checks still work.",
+                        "budget",
+                    )
+                    return
+
             if self._nuance_limit is not None:
                 try:
                     reached = await self._nuance_limit.reached(identity)
                 except Exception as exc:
                     logger.warning("nuance_daily_check_failed", error=repr(exc))
-                    await reject("Fact check with nuance is unavailable right now.")
+                    await reject("Fact check with nuance is unavailable right now.", "failed")
                     return
                 if reached:
                     await reject(
@@ -331,11 +350,14 @@ class DebateSession:
             claims, usage = await self._provider.extract_claims(self.meta.topic, window)
         except PipelineError as exc:
             log.warning("extraction_failed", error=exc.user_message)
+            metrics.fact_check(check.depth, "failed", self._clock() - check.started)
             if check.emit_errors:
                 await self._error(check.request_id, exc.user_message, depth=check.depth)
             return []
         log.info("claims_extracted", count=len(claims), usage=usage)
 
+        if not claims:
+            metrics.fact_check(check.depth, "no_claims")
         if not claims and check.emit_errors:
             await self._error(
                 check.request_id,
@@ -351,8 +373,10 @@ class DebateSession:
         log = self._log(check).bind(claim_hash=claim_hash(claim))
 
         cached = await self._cache.get(claim, **cache_scope)
+        metrics.cache_lookup(hit=cached is not None)
         if cached is not None:
             await self._publish_verdict(check, cached, usage=None, cost=0.0)
+            metrics.fact_check(check.depth, cached["verdict"])
             log.info(
                 "fact_check_complete",
                 cache="hit",
@@ -376,6 +400,7 @@ class DebateSession:
                 verdict, usage = await self._provider.verify_claim(self.meta.topic, claim)
         except PipelineError as exc:
             log.warning("verification_failed", error=exc.user_message)
+            metrics.fact_check(check.depth, "failed", self._clock() - check.started)
             if check.emit_errors:
                 await self._error(check.request_id, exc.user_message, depth=check.depth)
             return False
@@ -383,6 +408,7 @@ class DebateSession:
         await self._cache.put(claim, verdict, **cache_scope)
         cost = estimate_cost_usd(self._provider.verification_model, usage)
         await self._publish_verdict(check, verdict.core_dict(), usage=usage, cost=cost)
+        metrics.fact_check(check.depth, verdict.verdict, self._clock() - check.started)
         log.info(
             "fact_check_complete",
             cache="miss",
@@ -437,6 +463,12 @@ class DebateSession:
         record["usage"] = usage
         record["estimated_cost_usd"] = cost
         self._on_verdict(record)
+
+    async def _reject(
+        self, request_id: str, message: str, *, depth: str = "quick", outcome: str = "rejected"
+    ) -> None:
+        metrics.fact_check(depth, outcome)
+        await self._error(request_id, message, depth=depth)
 
     async def _error(self, request_id: str, message: str, *, depth: str = "quick") -> None:
         await self._publish(

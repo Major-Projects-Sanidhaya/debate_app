@@ -1,0 +1,29 @@
+name: debate-infra
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - debate-infra/monitoring/**
+      - .github/workflows/debate-infra.yml
+  pull_request:
+    paths:
+      - debate-infra/monitoring/**
+      - .github/workflows/debate-infra.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  alerts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Alert rule tests
+        run: >
+          docker run --rm -v "$PWD/debate-infra/monitoring:/m" -w /m
+          --entrypoint promtool prom/prometheus:v3.11.3 test rules alerts.test.yml

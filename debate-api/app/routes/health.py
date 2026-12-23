@@ -8,6 +8,7 @@ router = APIRouter()
 
 
 @router.get("/healthz")
+@router.head("/healthz", include_in_schema=False)  # what uptime checks send
 async def healthz(request: Request, response: Response) -> dict[str, str]:
     state = request.app.state
     try:

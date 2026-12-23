@@ -26,6 +26,7 @@ from pipeline.llm_json import (
 )
 from pipeline.models import PipelineError, Verdict
 from pipeline.providers.base import LLMProvider
+from pipeline.usage import record_usage
 from pipeline.verification import (
     QUICK_TIMEOUT_SECONDS,
     VerifyJob,
@@ -193,7 +194,7 @@ class GeminiProvider(LLMProvider):
         """generate_content with 404 guarding and free-tier quota handling:
         one short-delay retry when the error names a delay <= 10s."""
         try:
-            return await self._client.aio.models.generate_content(
+            response = await self._client.aio.models.generate_content(
                 model=model, contents=contents, config=config
             )
         except genai_errors.APIError as exc:
@@ -213,7 +214,7 @@ class GeminiProvider(LLMProvider):
                 raise PipelineError(QUOTA_BUSY_MESSAGE) from exc
             await _sleep(delay)
             try:
-                return await self._client.aio.models.generate_content(
+                response = await self._client.aio.models.generate_content(
                     model=model, contents=contents, config=config
                 )
             except genai_errors.APIError as exc2:
@@ -223,6 +224,8 @@ class GeminiProvider(LLMProvider):
                     )
                     raise PipelineError(QUOTA_BUSY_MESSAGE) from exc2
                 raise
+        record_usage(model, _usage_dict(response))
+        return response
 
     # ------------------------------------------------------------ extraction
 

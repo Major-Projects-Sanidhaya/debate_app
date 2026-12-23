@@ -1,0 +1,39 @@
+// Scrapes both services over the private network and sends the samples to Grafana Cloud.
+// Setup: MONITORING.md in the repo root.
+
+prometheus.scrape "api" {
+  targets         = [{"__address__" = sys.env("API_TARGET")}]
+  job_name        = "debate-api"
+  scrape_interval = "60s" // the free plan includes one sample a minute per series
+  scrape_timeout  = "10s"
+  forward_to      = [prometheus.relabel.trim.receiver]
+}
+
+prometheus.scrape "agent" {
+  targets         = [{"__address__" = sys.env("AGENT_TARGET")}]
+  job_name        = "debate-agent"
+  scrape_interval = "60s"
+  scrape_timeout  = "10s"
+  forward_to      = [prometheus.relabel.trim.receiver]
+}
+
+// Nothing charts or alerts on these.
+prometheus.relabel "trim" {
+  rule {
+    source_labels = ["__name__"]
+    regex         = "python_.*|.*_created|http_re(quest|sponse)_size_bytes_.*"
+    action        = "drop"
+  }
+  forward_to = [prometheus.remote_write.cloud.receiver]
+}
+
+prometheus.remote_write "cloud" {
+  endpoint {
+    url = sys.env("GRAFANA_CLOUD_URL")
+
+    basic_auth {
+      username = sys.env("GRAFANA_CLOUD_USER")
+      password = sys.env("GRAFANA_CLOUD_TOKEN")
+    }
+  }
+}

@@ -7,6 +7,7 @@ from sqlalchemy import func, select, update
 
 from app.analysis.analyzer import AnalysisError, Analyzer
 from app.analysis.schema import Line
+from app.metrics import ANALYSIS_JOBS
 from app.models import Match, Topic, TranscriptAnalysis, TranscriptSegment
 
 logger = structlog.get_logger(__name__)
@@ -33,6 +34,7 @@ async def run_analysis(
     """
     log = logger.bind(match_id=str(match_id))
     values: dict = {"status": "failed"}
+    outcome = "cancelled"
     try:
         async with asyncio.timeout(RUN_TIMEOUT_SECONDS):
             async with sessionmaker() as session:
@@ -62,6 +64,7 @@ async def run_analysis(
             "result": analysis.result.model_dump(),
             "usage": analysis.usage,
         }
+        outcome = "done"
         log.info(
             "analysis_complete",
             model=analysis.model,
@@ -69,10 +72,13 @@ async def run_analysis(
             usage=analysis.usage,
         )
     except (AnalysisError, TimeoutError) as exc:
+        outcome = "timeout" if isinstance(exc, TimeoutError) else "failed"
         log.error("analysis_failed", error=str(exc) or type(exc).__name__)
     except Exception:
+        outcome = "failed"
         log.exception("analysis_failed")
     finally:  # also on cancellation, so a restart doesn't leave it pending
+        ANALYSIS_JOBS.labels(outcome).inc()
         async with sessionmaker() as session:
             await session.execute(
                 update(TranscriptAnalysis)

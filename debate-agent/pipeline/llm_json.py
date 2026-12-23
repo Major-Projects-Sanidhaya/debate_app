@@ -10,6 +10,8 @@ import json
 
 import structlog
 
+from pipeline.usage import record_usage
+
 logger = structlog.get_logger(__name__)
 
 REASK_PROMPT = (
@@ -154,7 +156,7 @@ async def request_strict_json(
         kwargs["tools"] = tools
 
     response = await client.messages.create(**kwargs)
-    usage = usage_dict(response)
+    usage = record_usage(model, usage_dict(response))
     text = extract_text(response)
     try:
         return validate(parse_json_object(text)), usage
@@ -171,7 +173,7 @@ async def request_strict_json(
     response = await client.messages.create(
         model=model, max_tokens=max_tokens, system=system, messages=reask_messages
     )
-    usage = add_usage(usage, usage_dict(response))
+    usage = add_usage(usage, record_usage(model, usage_dict(response)))
     text = extract_text(response)
     try:
         return validate(parse_json_object(text)), usage

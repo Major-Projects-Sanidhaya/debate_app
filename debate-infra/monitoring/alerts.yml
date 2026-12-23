@@ -1,0 +1,60 @@
+# Alert rules, used by the local Prometheus and loaded into Grafana Cloud with
+# mimirtool. What to do about each one: MONITORING.md in the repo root.
+# Tests: alerts.test.yml. They assume a scrape every 60 seconds or faster.
+groups:
+  - name: debate
+    rules:
+      - alert: ApiDown
+        expr: up{job="debate-api"} == 0 or absent(up{job="debate-api"})
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: debate-api does not answer metric scrapes
+          runbook: "MONITORING.md#apidown"
+
+      # At least 3 errors, so that one failure on a quiet night doesn't count.
+      - alert: ApiErrorRateHigh
+        expr: |
+          sum(rate(http_requests_total{job="debate-api", status="5xx", handler!~"/metrics|/healthz"}[10m]))
+            / sum(rate(http_requests_total{job="debate-api", handler!~"/metrics|/healthz"}[10m])) > 0.05
+          and
+          sum(increase(http_requests_total{job="debate-api", status="5xx", handler!~"/metrics|/healthz"}[10m])) >= 3
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of API requests fail with a 5xx"
+          runbook: "MONITORING.md#apierrorratehigh"
+
+      # The 30 seconds are counted by debate-api (app/room_monitor.py).
+      - alert: RoomWithoutAgent
+        expr: max(debate_rooms_without_agent{job="debate-api"}) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} debate(s) without fact checks and moderation"
+          runbook: "MONITORING.md#roomwithoutagent"
+
+      - alert: FactCheckSlow
+        expr: |
+          histogram_quantile(0.95,
+            sum by (depth, le) (rate(debate_agent_fact_check_seconds_bucket{job="debate-agent"}[15m]))) > 45
+          and
+          sum by (depth) (increase(debate_agent_fact_check_seconds_count{job="debate-agent"}[15m])) >= 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p95 of {{ $labels.depth }} fact checks is {{ $value | humanizeDuration }}"
+          runbook: "MONITORING.md#factcheckslow"
+
+      # No budget set means no debate_agent_llm_daily_budget_usd, so no alert.
+      - alert: LlmBudgetReached
+        expr: |
+          max(debate_agent_llm_spend_today_usd{job="debate-agent"})
+            >= max(debate_agent_llm_daily_budget_usd{job="debate-agent"})
+        labels:
+          severity: warning
+        annotations:
+          summary: "LLM spend today is ${{ $value | printf \"%.2f\" }}, at or above LLM_DAILY_BUDGET_USD"
+          runbook: "MONITORING.md#llmbudgetreached"

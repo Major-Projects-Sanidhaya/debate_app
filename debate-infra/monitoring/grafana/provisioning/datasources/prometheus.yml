@@ -8,3 +8,5 @@ datasources:
     url: http://prometheus:9090
     isDefault: true
     editable: true
+    jsonData:
+      timeInterval: 15s # scrape_interval in prometheus.yml

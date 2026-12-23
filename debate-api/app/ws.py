@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import json
+import time
 import uuid
 from collections.abc import Coroutine
 from dataclasses import dataclass, field
@@ -17,6 +18,7 @@ from app.auth import decode_token
 from app.livekit_rooms import build_room_metadata, create_match_room
 from app.livekit_tokens import mint_livekit_token
 from app.matchmaking import Matchmaker, Stance, opposite, resolve_fact_check_mode
+from app.metrics import MATCHES_CREATED, QUEUE_ABANDONS, QUEUE_WAIT
 from app.models import Match, Topic, User
 
 logger = structlog.get_logger(__name__)
@@ -47,6 +49,12 @@ class _Connection:
     ws: WebSocket
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     announced: bool = False  # our own announcement has come back from Redis
+    queued_at: float | None = None  # monotonic; for the queue metrics
+
+    def abandon_queue(self, reason: str) -> None:
+        if self.queued_at is not None:
+            self.queued_at = None
+            QUEUE_ABANDONS.labels(reason).inc()
 
 
 class ConnectionManager:
@@ -88,6 +96,7 @@ class ConnectionManager:
         conn = self._connections[user_id] = _Connection(ws)
         self.cancel_refresh(user_id)
         if old is not None:
+            old.abandon_queue("disconnect")
             self._spawn(self._close_socket(old.ws, 4000, REPLACED))
         await self._subscribe(user_id)
         await self._publish(user_id, {"op": "announce", "connection": conn.id})
@@ -123,6 +132,15 @@ class ConnectionManager:
     async def send(self, user_id: str, payload: dict[str, Any]) -> bool:
         """False if no replica holds a socket for the user."""
         return await self._publish(user_id, {"op": "send", "payload": payload}) > 0
+
+    def queue_joined(self, user_id: str) -> None:
+        if conn := self._connections.get(user_id):
+            conn.queued_at = time.monotonic()
+
+    def queue_cancelled(self, user_id: str) -> None:
+        self.cancel_refresh(user_id)
+        if conn := self._connections.get(user_id):
+            conn.abandon_queue("cancel")
 
     def start_refresh(self, user_id: str, matchmaker: Matchmaker) -> None:
         self.cancel_refresh(user_id)
@@ -209,6 +227,9 @@ class ConnectionManager:
             return
         data = json.loads(message["data"])
         if data["op"] == "send":
+            if data["payload"].get("type") == "match_found" and conn.queued_at is not None:
+                QUEUE_WAIT.observe(time.monotonic() - conn.queued_at)
+                conn.queued_at = None
             self._spawn(self._send(user_id, conn.ws, data["payload"]))
         elif data["op"] == "close":
             self._evict(user_id, conn, data["code"])
@@ -227,7 +248,7 @@ class ConnectionManager:
         return task
 
     def _forget(self, user_id: str) -> None:
-        del self._connections[user_id]
+        self._connections.pop(user_id).abandon_queue("disconnect")
         self.cancel_refresh(user_id)
 
     def _evict(self, user_id: str, conn: _Connection, code: int, reason: str = "") -> None:
@@ -295,6 +316,7 @@ async def _handle_join(ws: WebSocket, user_id: str, msg: JoinMessage) -> None:
     # Ack before the Lua script runs: once it enqueues us, a peer on another
     # task may push match_found to this socket, and "queued" must precede it.
     await ws.send_json({"type": "queued"})
+    manager.queue_joined(user_id)  # before joining: the match can arrive any time after
 
     while True:
         outcome = await matchmaker.join(user_id, msg.topic_id, msg.stance, msg.fact_check_mode)
@@ -328,6 +350,7 @@ async def _handle_join(ws: WebSocket, user_id: str, msg: JoinMessage) -> None:
             session.add(match)
             await session.commit()
 
+        MATCHES_CREATED.labels(mode).inc()
         logger.info(
             "match_created",
             match_id=str(match.id),
@@ -403,7 +426,7 @@ async def ws_match(ws: WebSocket, token: str | None = Query(default=None)):
                     await _handle_join(ws, user_id, JoinMessage.model_validate(raw))
                 elif msg_type == "cancel":
                     CancelMessage.model_validate(raw)
-                    manager.cancel_refresh(user_id)
+                    manager.queue_cancelled(user_id)
                     await state.matchmaker.leave(user_id)
                     logger.info("cancelled_queue")
                 else:
