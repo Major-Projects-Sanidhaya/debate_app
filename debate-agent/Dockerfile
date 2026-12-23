@@ -12,7 +12,7 @@ WORKDIR /srv
 COPY requirements.txt ./
 RUN pip install -r requirements.txt
 
-COPY agent.py config.py logging_config.py session.py transcript.py ./
+COPY agent.py config.py live_transcript.py logging_config.py nuance_limit.py session.py transcript.py ./
 COPY pipeline ./pipeline
 COPY moderation ./moderation
 COPY scripts ./scripts
