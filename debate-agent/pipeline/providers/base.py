@@ -30,6 +30,13 @@ class LLMProvider(ABC):
         """Search-grounded verdict for a single claim. Returns (verdict, usage)."""
 
     @abstractmethod
+    async def verify_claim_nuance(
+        self, topic: str, claim: str, *, speaker_stance: str, context: str
+    ) -> "tuple[VerdictResult, dict]":
+        """In-depth verdict with explanation and key points. `context` is the
+        recent exchange with stance labels. Returns (verdict, usage)."""
+
+    @abstractmethod
     async def complete_json(
         self,
         system: str,

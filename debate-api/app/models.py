@@ -132,6 +132,11 @@ class FactCheck(Base):
     confidence: Mapped[str] = mapped_column(Text, nullable=False)
     summary: Mapped[str] = mapped_column(Text, nullable=False)
     sources: Mapped[list] = mapped_column(JSONB, nullable=False)
+    depth: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'quick'"))
+    explanation: Mapped[str | None] = mapped_column(Text, nullable=True)  # nuance only
+    key_points: Mapped[list | None] = mapped_column(  # nuance only
+        JSONB(none_as_null=True), nullable=True
+    )
     usage: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     estimated_cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(10, 6), nullable=True)
     created_at: Mapped[datetime] = mapped_column(

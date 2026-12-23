@@ -227,6 +227,7 @@ function teardownRoom() {
   clearTimeout(syncTimer);
   transcript.clear();
   $('transcript').replaceChildren();
+  setNuancePending(false);
   agentReady(false);
   micMuted = false;
   $('muteBtn').textContent = 'Mute mic';
@@ -300,15 +301,21 @@ function requestTranscriptSync(attempts = 5) {
 
 // ---------------------------------------------------------------- fact check
 let factCheckTimer = null;
+// Our own nuance check, tracked apart from the quick one: both can run at once.
+let nuancePending = false;
+let nuanceRequestId = null; // known once the agent accepts it
+let nuanceTimer = null;
 
 function agentReady(ready) {
   const chip = $('agentChip');
   chip.textContent = ready ? 'fact-checker: active' : 'fact-checker: waiting…';
   chip.classList.toggle('active', ready);
   $('factCheckBtn').disabled = !ready;
+  updateNuanceButtons();
 }
 
 function onAgentMessage(msg) {
+  if (msg.depth === 'nuance') { onNuanceMessage(msg); return; }
   switch (msg.type) {
     case 'agent_ready': // may arrive more than once; idempotent
       agentReady(true);
@@ -327,6 +334,45 @@ function onAgentMessage(msg) {
     default:
       break; // unknown types ignored
   }
+}
+
+function onNuanceMessage(msg) {
+  const ours = msg.request_id === nuanceRequestId;
+  if (msg.type === 'fact_check_status') {
+    feedNotice(`looking deeper into ${msg.target_stance}'s claim… up to a minute`);
+    if (nuancePending && !nuanceRequestId) nuanceRequestId = msg.request_id;
+  } else if (msg.type === 'verdict') {
+    renderVerdict(msg);
+    if (ours) setNuancePending(false);
+  } else if (msg.type === 'fact_check_error' && nuancePending && (ours || !nuanceRequestId)) {
+    // Errors go to the whole room; the opponent's are not shown.
+    feedNotice(`nuance error: ${msg.message}`);
+    setNuancePending(false);
+  }
+}
+
+function requestNuance(claim) {
+  setNuancePending(true);
+  const request = { type: 'fact_check_request', depth: 'nuance' };
+  if (claim !== undefined) request.claim = claim;
+  room.localParticipant.publishData(
+    new TextEncoder().encode(JSON.stringify(request)),
+    { reliable: true, topic: FACT_CHECK_TOPIC },
+  );
+}
+
+function setNuancePending(pending) {
+  nuancePending = pending;
+  nuanceRequestId = null;
+  clearTimeout(nuanceTimer);
+  // The agent allows itself 60s; re-enable if it went silent.
+  if (pending) nuanceTimer = setTimeout(() => setNuancePending(false), 75_000);
+  updateNuanceButtons();
+}
+
+function updateNuanceButtons() {
+  const enabled = room && !nuancePending && $('agentChip').classList.contains('active');
+  for (const btn of document.querySelectorAll('#nuanceBtn, .go-deeper')) btn.disabled = !enabled;
 }
 
 function requestFactCheck() {
@@ -360,7 +406,7 @@ function renderVerdict(v) {
   const word = document.createElement('span');
   word.className = `verdict-word v-${v.verdict}`;
   word.textContent = v.verdict;
-  head.append(word, ` (${v.confidence} confidence, ${v.mode}, speaker: ${v.speaker_stance})`);
+  head.append(word, ` (${v.confidence} confidence, ${v.depth === 'nuance' ? 'nuance' : v.mode}, speaker: ${v.speaker_stance})`);
 
   const claim = document.createElement('div');
   claim.className = 'claim';
@@ -370,6 +416,24 @@ function renderVerdict(v) {
   summary.textContent = v.summary;
 
   card.append(head, claim, summary);
+
+  let body = card;
+  if (v.depth === 'nuance') {
+    body = document.createElement('details');
+    const toggle = document.createElement('summary');
+    toggle.textContent = 'Full explanation';
+    const explanation = document.createElement('p');
+    explanation.textContent = typeof v.explanation === 'string' ? v.explanation : '';
+    const points = document.createElement('ul');
+    for (const p of Array.isArray(v.key_points) ? v.key_points : []) {
+      if (typeof p !== 'string') continue;
+      const item = document.createElement('li');
+      item.textContent = p;
+      points.appendChild(item);
+    }
+    body.append(toggle, explanation, points);
+    card.appendChild(body);
+  }
 
   if (Array.isArray(v.sources) && v.sources.length) {
     const sources = document.createElement('div');
@@ -383,9 +447,17 @@ function renderVerdict(v) {
       a.textContent = s.title || s.url;
       sources.appendChild(a);
     }
-    card.appendChild(sources);
+    body.appendChild(sources);
+  }
+  if (v.depth !== 'nuance') {
+    const deeper = document.createElement('button');
+    deeper.className = 'go-deeper';
+    deeper.textContent = 'Go deeper';
+    deeper.addEventListener('click', () => requestNuance(v.claim));
+    card.appendChild(deeper);
   }
   $('feed').prepend(card);
+  updateNuanceButtons();
 }
 
 // ---------------------------------------------------------------------- init
@@ -393,6 +465,7 @@ $('findBtn').addEventListener('click', findMatch);
 $('cancelBtn').addEventListener('click', cancelSearch);
 $('endBtn').addEventListener('click', endMatch);
 $('factCheckBtn').addEventListener('click', requestFactCheck);
+$('nuanceBtn').addEventListener('click', () => requestNuance());
 $('audioUnlockBtn').addEventListener('click', () => room?.startAudio());
 $('muteBtn').addEventListener('click', async () => {
   micMuted = !micMuted;

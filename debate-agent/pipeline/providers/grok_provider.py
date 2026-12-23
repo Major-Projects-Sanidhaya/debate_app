@@ -17,7 +17,6 @@ JSON mode — then PipelineError. Sources come from the API's actual citations,
 not the model's self-reported list; the model's list is a fallback only.
 """
 
-import asyncio
 import json
 import os
 from urllib.parse import urlsplit
@@ -31,11 +30,16 @@ from pipeline.llm_json import (
     REASK_PROMPT,
     add_usage,
     parse_json_object,
-    validate_verdict_payload,
 )
 from pipeline.models import PipelineError, Verdict
 from pipeline.providers.base import LLMProvider
-from pipeline.providers.prompts import VERIFICATION_SYSTEM
+from pipeline.verification import (
+    QUICK_TIMEOUT_SECONDS,
+    VerifyJob,
+    nuance_job,
+    quick_job,
+    run_with_retry,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -45,8 +49,9 @@ GROK_BASE_URL = "https://api.x.ai/v1"
 # surfaced, never silently swapped for another tier.
 DEFAULT_VERIFICATION_MODEL = "grok-4.3"
 MAX_CLAIMS = 2
-MAX_SEARCH_RESULTS = 6
-VERIFY_TIMEOUT_SECONDS = 25.0
+MAX_SEARCH_RESULTS = 6  # xAI caps results read, not searches
+VERIFICATION_MAX_TOKENS = 1000
+NUANCE_MAX_TOKENS = 3000
 
 # Live Search grounding (web + X), passed through the OpenAI SDK's extra_body.
 # If xAI consolidates on the tools=[{"type":"web_search"}] shape on the
@@ -143,8 +148,10 @@ def _web_title(url: str, meta: dict, model_titles: "dict[str, str]") -> str:
     return host[4:] if host.startswith("www.") else host or url
 
 
-def _citation_sources(response, model_sources: "list[dict]") -> "list[dict]":
-    """Sources from the API's ACTUAL citations, capped at MAX_SOURCES.
+def _citation_sources(
+    response, model_sources: "list[dict]", limit: int = MAX_SOURCES
+) -> "list[dict]":
+    """Sources from the API's ACTUAL citations, capped at `limit`.
 
     Reads the top-level `citations` list (URL strings or objects) and any
     message-level url_citation annotations, deduped in order. The model's
@@ -183,10 +190,10 @@ def _citation_sources(response, model_sources: "list[dict]") -> "list[dict]":
 
     if not ordered:
         # No API citations — fall back to the model's self-reported sources.
-        return model_sources[:MAX_SOURCES]
+        return model_sources[:limit]
 
     sources = []
-    for url, meta in ordered[:MAX_SOURCES]:
+    for url, meta in ordered[:limit]:
         title = _x_post_title(url, meta) if _is_x_url(url) else _web_title(url, meta, model_titles)
         sources.append({"title": title, "url": url})
     return sources
@@ -277,21 +284,38 @@ class GrokProvider(LLMProvider):
 
     # ---------------------------------------------------------- verification
 
-    async def _verify_once(self, topic: str, claim: str) -> "tuple[Verdict, dict]":
+    async def _verify_once(self, job: VerifyJob) -> "tuple[Verdict, dict]":
+        try:
+            return await self._verify_call(job)
+        except openai.NotFoundError as exc:
+            # Do not silently substitute a different model tier.
+            logger.error(
+                "grok_model_not_found",
+                model=self.verification_model,
+                hint="model id 404 — check current ids at docs.x.ai/docs/models",
+            )
+            raise PipelineError("Fact-checking is temporarily misconfigured.") from exc
+
+    async def _verify_call(self, job: VerifyJob) -> "tuple[Verdict, dict]":
+        nuance = job.depth == "nuance"
+        max_tokens = NUANCE_MAX_TOKENS if nuance else VERIFICATION_MAX_TOKENS
+        max_results = 2 * job.max_searches if nuance else MAX_SEARCH_RESULTS
         messages = [
-            {"role": "system", "content": VERIFICATION_SYSTEM},
-            {"role": "user", "content": f"Debate topic: {topic}\n\nClaim to verify: {claim}"},
+            {"role": "system", "content": job.system},
+            {"role": "user", "content": job.prompt},
         ]
         grounded = await self._client.chat.completions.create(
             model=self.verification_model,
             messages=messages,
-            max_tokens=1000,
-            extra_body={"search_parameters": _SEARCH_PARAMETERS},
+            max_tokens=max_tokens,
+            extra_body={
+                "search_parameters": {**_SEARCH_PARAMETERS, "max_search_results": max_results}
+            },
         )
         usage = _usage_dict(grounded)
         text = _message_text(grounded)
         try:
-            data = validate_verdict_payload(parse_json_object(text))
+            data = job.validate(parse_json_object(text))
         except (json.JSONDecodeError, ValueError) as exc:
             logger.warning(
                 "llm_json_malformed", model=self.verification_model, error=str(exc), reasking=True
@@ -304,12 +328,12 @@ class GrokProvider(LLMProvider):
                     {"role": "assistant", "content": text or "(empty reply)"},
                     {"role": "user", "content": REASK_PROMPT},
                 ],
-                max_tokens=1000,
+                max_tokens=max_tokens,
                 response_format={"type": "json_object"},
             )
             usage = add_usage(usage, _usage_dict(reask))
             try:
-                data = validate_verdict_payload(parse_json_object(_message_text(reask)))
+                data = job.validate(parse_json_object(_message_text(reask)))
             except (json.JSONDecodeError, ValueError) as exc2:
                 logger.error(
                     "llm_json_malformed_after_reask",
@@ -320,42 +344,24 @@ class GrokProvider(LLMProvider):
 
         # Grounding citations from the searched (first) call beat the model's
         # self-reported sources.
-        sources = _citation_sources(grounded, data["sources"])
-        verdict = Verdict(
-            claim=claim,
-            verdict=data["verdict"],
-            confidence=data["confidence"],
-            summary=data["summary"],
-            sources=sources[:MAX_SOURCES],
+        sources = _citation_sources(grounded, data["sources"], job.max_sources)
+        return job.verdict(data, sources), usage
+
+    async def _verify(self, job: VerifyJob) -> "tuple[Verdict, dict]":
+        return await run_with_retry(
+            lambda: self._verify_once(job), job, retry_on=(openai.APIError,)
         )
-        return verdict, usage
 
     async def verify_claim(
-        self, topic: str, claim: str, *, timeout: float = VERIFY_TIMEOUT_SECONDS
+        self, topic: str, claim: str, *, timeout: float = QUICK_TIMEOUT_SECONDS
     ) -> "tuple[Verdict, dict]":
-        """Same envelope as the other providers: 25s timeout, one retry, then
-        PipelineError."""
-        last_error: "Exception | None" = None
-        for attempt in (1, 2):
-            try:
-                return await asyncio.wait_for(self._verify_once(topic, claim), timeout=timeout)
-            except PipelineError:
-                raise
-            except openai.NotFoundError as exc:
-                # Do not silently substitute a different model tier.
-                logger.error(
-                    "grok_model_not_found",
-                    model=self.verification_model,
-                    hint="model id 404 — check current ids at docs.x.ai/docs/models",
-                )
-                raise PipelineError("Fact-checking is temporarily misconfigured.") from exc
-            except asyncio.TimeoutError as exc:
-                logger.warning("verification_attempt_failed", attempt=attempt, error="timeout")
-                last_error = exc
-            except openai.APIError as exc:
-                logger.warning("verification_attempt_failed", attempt=attempt, error=repr(exc))
-                last_error = exc
-        raise PipelineError("The fact-check took too long. Try again in a moment.") from last_error
+        return await self._verify(quick_job(topic, claim, timeout=timeout))
+
+    async def verify_claim_nuance(
+        self, topic: str, claim: str, *, speaker_stance: str, context: str
+    ) -> "tuple[Verdict, dict]":
+        job = nuance_job(topic, claim, speaker_stance=speaker_stance, context=context)
+        return await self._verify(job)
 
     # -------------------------------------------------------------- generic
 

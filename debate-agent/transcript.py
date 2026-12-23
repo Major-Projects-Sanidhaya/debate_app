@@ -32,6 +32,14 @@ class RollingTranscript:
             s.text for s in self.segments if s.stance == stance and s.ts >= cutoff
         ).strip()
 
+    def exchange_text(self, seconds: float, until: float) -> str:
+        """Both speakers, one labeled line per segment, over the `seconds` before `until`."""
+        return "\n".join(
+            f"{s.stance.upper()}: {s.text}"
+            for s in self.segments
+            if until - seconds <= s.ts <= until
+        )
+
 
 class TranscriptMirror:
     """Append-only list at transcript:{match_id}, refreshed to a 24h TTL."""

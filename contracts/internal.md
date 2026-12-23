@@ -76,7 +76,10 @@ One request per verdict published on the data channel, including cached and auto
   "sources": [{"title": "<string>", "url": "<string>"}],
   "usage": {"input_tokens": 2119, "output_tokens": 410, "web_search_requests": 1},
   "estimated_cost_usd": 0.046372,
-  "ts": 1767225600
+  "ts": 1767225600,
+  "depth": "nuance",
+  "explanation": "<string>",
+  "key_points": ["<string>", "<string>"]
 }
 ```
 
@@ -85,6 +88,8 @@ One request per verdict published on the data channel, including cached and auto
 - `usage`, `estimated_cost_usd`: verification only, as in the agent's
   `fact_check_complete` log. `usage` is a free-form object, null for a cached verdict (cost
   0). The cost is null for a model without a known price.
+- `depth`: optional, default `"quick"`. `explanation` and `key_points` are sent for nuance
+  only and stored as null otherwise.
 - The rest is the published `verdict` message.
 
 **Idempotent:** a repeated `id` is ignored.
@@ -116,4 +121,6 @@ Private to one service, listed so that nobody reuses the prefixes:
 
 - debate-api: `q:{topic_id}:{stance}`, `inq:{user_id}`, `blocks:{user_id}`
 - debate-agent: `claim_cache:{sha256 of the normalized claim}` (72h TTL),
+  `claim_cache:nuance:{match_id}:{same hash}` (72h TTL),
+  `nuance_daily:{user_id}:{YYYY-MM-DD, UTC}` (24h TTL),
   `transcript_start:{match_id}` (24h TTL; lets a restarted agent carry on `seq` and times)

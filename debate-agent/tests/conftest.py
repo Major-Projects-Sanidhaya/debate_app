@@ -25,6 +25,10 @@ class FakeRedis:
         if ex is not None:
             self.ttls[key] = ex
 
+    async def incr(self, key):
+        self.store[key] = int(self.store.get(key, 0)) + 1
+        return self.store[key]
+
     async def rpush(self, key, value):
         self.lists.setdefault(key, []).append(value)
 

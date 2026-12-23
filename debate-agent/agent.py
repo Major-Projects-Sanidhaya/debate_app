@@ -45,6 +45,7 @@ from moderation.config import ModerationConfig
 from moderation.frames import frame_to_jpeg
 from moderation.internal_client import InternalModerationClient
 from moderation.moderator import Moderator
+from nuance_limit import NuanceDailyLimit, nuance_daily_limit_from_env
 from pipeline.cache import ClaimCache
 from pipeline.models import parse_room_metadata
 from pipeline.providers import get_provider
@@ -135,6 +136,7 @@ async def entrypoint(ctx: JobContext) -> None:
         transcript=transcript,
         mirror=TranscriptMirror(redis_client, meta.match_id),
         publish=publish,
+        nuance_limit=NuanceDailyLimit(redis_client, nuance_daily_limit_from_env()),
         on_verdict=lambda record: spawn_io(
             internal_client.post_fact_check(meta.match_id, record)
         ),
@@ -299,10 +301,14 @@ async def entrypoint(ctx: JobContext) -> None:
             if message.get("type") == "transcript_sync":
                 feed.on_sync(packet.participant.identity, message)
         elif message.get("type") == "fact_check_request":
-            logger.info("fact_check_request", requester=packet.participant.identity)
+            logger.info(
+                "fact_check_request",
+                requester=packet.participant.identity,
+                depth=message.get("depth"),
+            )
             spawn_io(
                 session.handle_fact_check_request(
-                    packet.participant.identity, packet.participant.name
+                    packet.participant.identity, packet.participant.name, message
                 )
             )
 

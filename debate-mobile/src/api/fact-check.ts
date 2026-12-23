@@ -7,6 +7,7 @@ export const FACT_CHECK_TOPIC = 'fact_check';
 export const AGENT_IDENTITY = 'fc-agent';
 
 export type VerdictValue = 'true' | 'false' | 'misleading' | 'unverifiable';
+export type FactCheckDepth = 'quick' | 'nuance';
 export type VerdictConfidence = 'high' | 'medium' | 'low';
 
 export interface VerdictSource {
@@ -23,6 +24,7 @@ export interface FactCheckStatusMessage {
   request_id: string;
   status: 'checking';
   target_stance: Stance;
+  depth: FactCheckDepth;
 }
 
 export interface VerdictMessage {
@@ -37,12 +39,16 @@ export interface VerdictMessage {
   speaker_stance: Stance;
   mode: FactCheckMode;
   ts: number;
+  depth: FactCheckDepth;
+  explanation: string | null; // nuance only
+  key_points: string[]; // nuance only
 }
 
 export interface FactCheckErrorMessage {
   type: 'fact_check_error';
   request_id: string;
   message: string;
+  depth: FactCheckDepth;
 }
 
 export type AgentMessage =
@@ -51,7 +57,12 @@ export type AgentMessage =
   | VerdictMessage
   | FactCheckErrorMessage;
 
-export type FactCheckRequestMessage = { type: 'fact_check_request' };
+export type FactCheckRequestMessage = {
+  type: 'fact_check_request';
+  depth?: FactCheckDepth;
+  /** Nuance only: a claim from an earlier verdict, exactly as received. */
+  claim?: string;
+};
 
 const VERDICT_VALUES: readonly string[] = ['true', 'false', 'misleading', 'unverifiable'];
 const CONFIDENCES: readonly string[] = ['high', 'medium', 'low'];
@@ -119,6 +130,11 @@ function parseSources(raw: unknown): VerdictSource[] {
     .map((s) => ({ title: s.title, url: s.url }));
 }
 
+// Agents that predate nuance send no depth; anything unknown is shown as quick.
+const parseDepth = (raw: unknown): FactCheckDepth => (raw === 'nuance' ? 'nuance' : 'quick');
+
+const isText = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
+
 /** Defensive parse of agent -> room messages; returns null for anything off-contract. */
 export function parseAgentMessage(payload: Uint8Array): AgentMessage | null {
   let msg: unknown;
@@ -146,6 +162,7 @@ export function parseAgentMessage(payload: Uint8Array): AgentMessage | null {
           request_id: m.request_id,
           status: 'checking',
           target_stance: m.target_stance as Stance,
+          depth: parseDepth(m.depth),
         };
       }
       return null;
@@ -166,6 +183,8 @@ export function parseAgentMessage(payload: Uint8Array): AgentMessage | null {
         MODES.includes(m.mode) &&
         typeof m.ts === 'number'
       ) {
+        const depth = parseDepth(m.depth);
+        const nuance = depth === 'nuance';
         return {
           type: 'verdict',
           request_id: m.request_id,
@@ -178,13 +197,22 @@ export function parseAgentMessage(payload: Uint8Array): AgentMessage | null {
           speaker_stance: m.speaker_stance as Stance,
           mode: m.mode as FactCheckMode,
           ts: m.ts,
+          depth,
+          // A verdict is still worth showing if its extras are malformed.
+          explanation: nuance && isText(m.explanation) ? m.explanation : null,
+          key_points: nuance && Array.isArray(m.key_points) ? m.key_points.filter(isText) : [],
         };
       }
       return null;
 
     case 'fact_check_error':
       if (typeof m.request_id === 'string' && typeof m.message === 'string') {
-        return { type: 'fact_check_error', request_id: m.request_id, message: m.message };
+        return {
+          type: 'fact_check_error',
+          request_id: m.request_id,
+          message: m.message,
+          depth: parseDepth(m.depth),
+        };
       }
       return null;
 
