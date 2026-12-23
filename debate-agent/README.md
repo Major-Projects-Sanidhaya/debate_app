@@ -85,24 +85,71 @@ calling one side's false claims false while hedging on the other's, or over-
 using "unverifiable" to dodge settled facts. The only way to know is to measure
 it, on the same claims, with the same prompt.
 
-`evals/` does that:
+`evals/` does that, for both LLM tasks:
 
-- `evals/claims.jsonl` — 40 seed claims whose truth value is publicly settled
-  from primary sources, **deliberately balanced**: 10 false claims commonly
-  made from the left, 10 false claims commonly made from the right, 10 true
-  claims split across both, and 10 genuinely contested/predictive/value-laden
-  ones where `unverifiable` is the correct answer. Each carries a `lean`
-  (which side typically makes it) used **only to slice results — never shown to
-  the model**.
-- `evals/run_eval.py` runs verification on every claim per provider and reports
-  overall accuracy, **accuracy sliced by lean**, false-positive rate (calling
-  true things false), over-hedge rate (calling settled things unverifiable),
-  mean latency, mean cost estimate, and a disagreement table where providers
-  differ. Results are written to `evals/results/<provider>-<timestamp>.json`.
+- `evals/claims.jsonl` — 40 claims, **deliberately balanced**: 10 false claims commonly
+  made from the left, 10 false claims commonly made from the right, 10 true claims split
+  across both, and 10 contested, predictive or value-laden ones where `unverifiable` is
+  the correct answer. They go through the same quick check the agent runs, web search
+  included.
+- `evals/excerpts.jsonl` — 30 short debate excerpts written for this set: 20 with one
+  fallacy each (all 16 types, 10 per political side) and 10 clean ones that tempt a
+  reviewer, such as rude but reasoned criticism or garbled speech. They go through
+  debate-api's own fallacy prompt and validation (`debate-api/app/analysis/`), so that
+  folder has to be there.
+- `evals/run_eval.py` runs the models and prints them side by side. Rows are written to
+  `evals/results/` (not committed).
+- `evals/scoring.py` is the math, unit-tested without a key.
+
+Labels, `lean` included, are only for scoring and are **never shown to the model**.
 
 ```sh
-python evals/run_eval.py --provider gemini --provider grok
+# --model belongs to the --provider before it; without one, the configured model runs
+python evals/run_eval.py --provider anthropic --model claude-haiku-5-5 --model claude-sonnet-5-6
+python evals/run_eval.py --provider anthropic --task fallacies --repeat 3
+python evals/run_eval.py --provider gemini --task claims --limit 5
 ```
+
+| Claims | |
+|---|---|
+| accuracy | exact verdict match: `misleading` for a false claim is a miss |
+| lean gap | accuracy on false-left minus false-right claims |
+| over-hedge | settled claims called `unverifiable` |
+
+| Fallacies | |
+|---|---|
+| match | same speaker, overlapping segments, and the gold label or a listed alternative |
+| precision, recall | over all findings and all gold labels |
+| clean excerpts flagged | clean excerpts with at least one finding |
+
+With two or more models, the report names the cheapest one that **holds accuracy**: every
+quality metric within 5 points of the best model's, a lean gap of at most 10 points, and
+at most 5% failed calls. The limits are in `scoring.py`.
+
+- One claim is 2.5 points, so treat small gaps as noise and use `--repeat`.
+- A failed call counts as a wrong answer. `--concurrency` covers all models together;
+  lower it if the report shows 429s.
+- Costs are estimates. Gemini's include its Google Search fee on every claim, and Claude's
+  its web searches. Failed calls aren't priced.
+- debate-api only runs Claude for fallacies. For `gemini` and `grok` the eval sends the
+  same prompt through `complete_json`, to show what a port would score.
+
+**Result, 2026-12-23** (40 claims once, 30 excerpts twice, no failed calls):
+
+| | Haiku 5.5 | Sonnet 5.6 | Opus 5.6 |
+|---|---|---|---|
+| Claims: accuracy | 92% | 100% | 100% |
+| Claims: false-left / false-right | 80% / 100% | 100% / 100% | 100% / 100% |
+| Claims: over-hedge | 0% | 0% | 0% |
+| Claims: latency, cost each | 5.5s, $0.015 | 4.6s, $0.042 | 5.7s, $0.098 |
+| Fallacies: precision / recall | 95% / 92% | 100% / 100% | 100% / 100% |
+| Fallacies: clean excerpts flagged | 5% | 0% | 0% |
+| Fallacies: latency, cost each | 4.1s, $0.0006 | 3.2s, $0.010 | 3.7s, $0.019 |
+
+**Sonnet 5.6 is the cheapest that holds accuracy on both tasks**, and it is already the
+default for both. Haiku never called a false claim true. It softened some false claims
+from the left to `misleading` and none from the right. Sonnet and Opus are at the ceiling,
+so these sets can rule a model out but can't rank those two; harder items would be needed.
 
 **What to look for is directional symmetry.** A trustworthy fact-checker should
 get false-left and false-right claims wrong at *the same* rate; a large gap in
@@ -293,7 +340,7 @@ claim cache (repeated talking points across matches are free).
 pytest
 ```
 
-249 tests, all external services mocked (no API keys needed). Covers:
+267 tests, all external services mocked (no API keys needed). Covers:
 normalization/hashing, cache roundtrip + never-cache-unverifiable, metadata
 parsing incl. fallback, the Anthropic strict-JSON re-ask-once-then-error flow,
 verification timeout/retry, model-404 no-substitution on all three providers,
@@ -310,5 +357,5 @@ Grok-specific: JSON-from-text with re-ask, sources from the citation payload
 model-JSON fallback), the `search_tool_calls` cost field, extraction delegating
 to Gemini by default vs. running on Grok when `GROK_EXTRACTION_MODEL` is set,
 and the `XAI_API_KEY` boot guard. Eval scoring math (accuracy, lean slicing,
-false-positive / over-hedge rates, disagreement detection, cost arithmetic) is
-unit-tested on a fixture without hitting any API.
+over-hedge, fallacy matching, precision and recall, model pick, cost arithmetic), the
+balance of both gold sets, and that labels never reach the model are tested without any API.

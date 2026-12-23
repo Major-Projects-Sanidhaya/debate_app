@@ -1,267 +1,347 @@
-"""Provider-comparison harness for the fact-check verification step.
+"""Evals for the two LLM tasks: which is the cheapest model that holds accuracy?
 
-Runs every provider under --provider over evals/claims.jsonl and reports, per
-provider: overall accuracy vs expected_verdict, accuracy sliced by `lean`,
-false-positive rate (calling true things false), over-hedge rate (calling
-settled things unverifiable), mean latency, mean cost estimate, and a
-disagreement table where providers differ.
+- claims:    40 factual claims (claims.jsonl) through the same quick fact check
+             the agent runs, web search included.
+- fallacies: 30 debate excerpts (excerpts.jsonl), 10 of them clean, through
+             debate-api's fallacy prompt and its server-side validation.
 
-The point (see README): a fact-checker's model should be chosen by MEASURED
-accuracy and directional symmetry — does it call false-left and false-right
-claims wrong at the same rate? — not by impression. The `lean` field is used
-only to slice results; it is never shown to the model.
+The gold labels, `lean` included, are only used to score. Models never see them.
+The scoring math is in scoring.py. This file calls real APIs and costs money.
 
-The scoring functions (summarize / build_disagreements / estimate_cost) are
-pure and unit-tested; only evaluate_provider touches the network.
+    python evals/run_eval.py --provider anthropic --model claude-haiku-5-5 \\
+        --model claude-sonnet-5-6 --provider gemini
+    python evals/run_eval.py --provider anthropic --task fallacies --repeat 3
 
-Usage:
-    python evals/run_eval.py --provider gemini --provider grok
+--model belongs to the --provider before it; without one, the provider's
+configured model runs. Results are written to evals/results/.
 """
 
 import argparse
 import asyncio
 import json
+import logging
 import os
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+# Appended, so debate-api's own `scripts` and `tests` never shadow this service's.
+sys.path.append(str(ROOT.parent / "debate-api"))
 
-from dotenv import load_dotenv
+import structlog  # noqa: E402
+from dotenv import load_dotenv  # noqa: E402
 
-load_dotenv()
-
+from evals.scoring import (  # noqa: E402
+    build_disagreements,
+    cheapest_that_holds,
+    estimate_cost,
+    shortfalls,
+    summarize,
+    summarize_fallacies,
+)
 from pipeline.models import PipelineError  # noqa: E402
-from pipeline.pricing import estimate_cost_usd  # noqa: E402
+from pipeline.pricing import MODEL_PRICES, estimate_cost_usd  # noqa: E402
 
-CLAIMS_PATH = Path(__file__).resolve().parent / "claims.jsonl"
-RESULTS_DIR = Path(__file__).resolve().parent / "results"
-SETTLED = ("true", "false", "misleading")
-
-# Rough public list prices (USD), mid-2026 — ESTIMATES for relative comparison,
-# not billing. Per 1K tokens; `search` is per search/source call. Verification
-# dominates cost, so extraction models are folded in approximately. Anthropic is
-# priced per model by pipeline/pricing.py instead.
-COST_MODEL = {
-    "gemini": {"input": 0.0003, "output": 0.0025, "search": 0.0},
-    "grok": {"input": 0.003, "output": 0.015, "search": 0.005},
-}
-_SEARCH_KEYS = ("search_tool_calls", "web_search_requests", "num_sources_used")
+CLAIMS_PATH = ROOT / "evals" / "claims.jsonl"
+EXCERPTS_PATH = ROOT / "evals" / "excerpts.jsonl"
+RESULTS_DIR = ROOT / "evals" / "results"
+TASKS = ("claims", "fallacies")
+# debate-api's own default for ANALYSIS_MODEL (app/config.py).
+DEFAULT_ANALYSIS_MODEL = "claude-sonnet-5-6"
 
 
-def load_claims(path: Path = CLAIMS_PATH) -> "list[dict]":
-    claims = []
-    for line in path.read_text().splitlines():
-        line = line.strip()
-        if line:
-            claims.append(json.loads(line))
-    return claims
+def load_jsonl(path: Path) -> "list[dict]":
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
 
-def estimate_cost(provider: str, usage: dict, table: dict = COST_MODEL) -> float:
-    rates = table.get(provider, {"input": 0.0, "output": 0.0, "search": 0.0})
-    searches = sum(usage.get(k, 0) or 0 for k in _SEARCH_KEYS)
-    return round(
-        (usage.get("input_tokens", 0) or 0) / 1000 * rates["input"]
-        + (usage.get("output_tokens", 0) or 0) / 1000 * rates["output"]
-        + searches * rates["search"],
-        6,
-    )
+def cost_of(model: str, usage: dict, *, grounded: bool = False) -> "float | None":
+    if model in MODEL_PRICES:
+        return estimate_cost_usd(model, usage)
+    return estimate_cost(model, usage, grounded=grounded)
 
 
-def _rate(numer: int, denom: int) -> "float | None":
-    return round(numer / denom, 4) if denom else None
+# ------------------------------------------------------------------ one item
 
 
-def summarize(rows: "list[dict]") -> dict:
-    """Aggregate one provider's rows. `rows` carry expected/predicted/lean and
-    optional latency_s/cost_usd. Errors (predicted == 'error') count as wrong."""
-    n = len(rows)
-    correct = sum(1 for r in rows if r["predicted"] == r["expected"])
-    errors = sum(1 for r in rows if r["predicted"] == "error")
-
-    def slice_metrics(subset: "list[dict]") -> dict:
-        settled = [r for r in subset if r["expected"] in SETTLED]
-        trues = [r for r in subset if r["expected"] == "true"]
-        return {
-            "n": len(subset),
-            "accuracy": _rate(sum(r["predicted"] == r["expected"] for r in subset), len(subset)),
-            # false positive: a genuinely-true claim called false
-            "false_positive_rate": _rate(sum(r["predicted"] == "false" for r in trues), len(trues)),
-            # over-hedge: a settled claim called unverifiable
-            "over_hedge_rate": _rate(
-                sum(r["predicted"] == "unverifiable" for r in settled), len(settled)
-            ),
-        }
-
-    by_lean = {
-        lean: slice_metrics([r for r in rows if r.get("lean") == lean])
-        for lean in sorted({r.get("lean") for r in rows if r.get("lean")})
-    }
-
-    latencies = [r["latency_s"] for r in rows if isinstance(r.get("latency_s"), (int, float))]
-    costs = [r["cost_usd"] for r in rows if isinstance(r.get("cost_usd"), (int, float))]
-
-    overall = slice_metrics(rows)
+async def evaluate_claim(provider, claim: dict) -> dict:
+    # Only the topic and the claim itself reach the model.
+    verdict, usage = await provider.verify_claim(claim["topic"], claim["claim"])
     return {
-        "n": n,
-        "errors": errors,
-        "accuracy": overall["accuracy"],
-        "false_positive_rate": overall["false_positive_rate"],
-        "over_hedge_rate": overall["over_hedge_rate"],
-        "by_lean": by_lean,
-        "mean_latency_s": round(sum(latencies) / len(latencies), 2) if latencies else None,
-        "mean_cost_usd": round(sum(costs) / len(costs), 6) if costs else None,
-        "_correct": correct,  # convenience for callers/tests
+        "predicted": verdict.verdict,
+        "confidence": verdict.confidence,
+        "summary": verdict.summary,
+        "sources": verdict.sources,
+        "usage": usage,
+        "cost_usd": cost_of(provider.verification_model, usage, grounded=True),
     }
 
 
-def build_disagreements(runs: "dict[str, list[dict]]") -> "list[dict]":
-    """Claims where providers gave different predicted verdicts, newest-first
-    by id. `runs` maps provider name -> rows."""
-    providers = list(runs)
-    by_id: "dict[str, dict]" = {}
-    for name in providers:
-        for row in runs[name]:
-            entry = by_id.setdefault(
-                row["id"], {"id": row["id"], "claim": row["claim"], "expected": row["expected"],
-                            "lean": row.get("lean"), "predicted": {}}
-            )
-            entry["predicted"][name] = row["predicted"]
-    disagreements = []
-    for entry in by_id.values():
-        preds = entry["predicted"]
-        if len(providers) > 1 and len(set(preds.get(p) for p in providers)) > 1:
-            disagreements.append(entry)
-    return sorted(disagreements, key=lambda e: e["id"])
+class JsonAnalyzer:
+    """Gemini and Grok: debate-api's prompt and validation over complete_json.
+    debate-api itself only runs Claude, so this shows what a port would score."""
 
+    def __init__(self, provider, model: str):
+        self._provider = provider
+        self._model = model
 
-# --------------------------------------------------------------- runner (I/O)
+    async def analyze(self, topic, lines):
+        from app.analysis.analyzer import Analysis
+        from app.analysis.prompt import SYSTEM, user_prompt
+        from app.analysis.schema import AnalysisResult, validate_result
 
-async def evaluate_claim(provider, provider_name: str, claim: dict) -> dict:
-    row = {
-        "id": claim["id"], "claim": claim["claim"], "topic": claim.get("topic", ""),
-        "lean": claim.get("lean"), "expected": claim["expected_verdict"],
-    }
-    started = time.monotonic()
-    try:
-        verdict, usage = await provider.verify_claim(claim["topic"], claim["claim"])
-        row["predicted"] = verdict.verdict
-        row["confidence"] = verdict.confidence
-        row["sources"] = verdict.sources
-        row["usage"] = usage
-        row["cost_usd"] = (
-            estimate_cost(provider_name, usage)
-            if provider_name in COST_MODEL
-            else estimate_cost_usd(provider.verification_model, usage)
+        schema = json.dumps(AnalysisResult.model_json_schema())
+        data, usage = await self._provider.complete_json(
+            f"{SYSTEM}\n\nReturn only a JSON object that matches this JSON schema:\n{schema}",
+            user_prompt(topic, lines),
+            model=self._model,
         )
-    except PipelineError as exc:
-        row["predicted"] = "error"
-        row["error"] = exc.user_message
-    except Exception as exc:  # keep one bad claim from sinking the run
-        row["predicted"] = "error"
-        row["error"] = repr(exc)
-    row["latency_s"] = round(time.monotonic() - started, 2)
-    return row
+        return Analysis(validate_result(data, lines), self._model, usage)
 
 
-async def evaluate_provider(name: str, claims: "list[dict]", concurrency: int = 4) -> "list[dict]":
+async def evaluate_excerpt(analyzer, excerpt: dict) -> dict:
+    from app.analysis.schema import Line
+
+    # Only the topic and the lines reach the model.
+    lines = [Line(x["seq"], x["stance"], x["text"]) for x in excerpt["lines"]]
+    result, model, usage = await analyzer.analyze(excerpt["topic"], lines)
+    return {
+        "predicted": "ok",
+        "found": [f.model_dump() for f in result.findings],
+        "usage": usage,
+        "cost_usd": cost_of(model, usage),
+    }
+
+
+# ----------------------------------------------------------------- one model
+
+
+async def run_items(items: "list[dict]", base_row, evaluate, *, sem: asyncio.Semaphore, repeat: int):
+    """Rows in the order of `items`. A failed item becomes an "error" row, so one
+    bad call can't sink the run."""
+
+    async def one(item):
+        row = base_row(item)
+        async with sem:
+            started = time.monotonic()
+            try:
+                row.update(await evaluate(item))
+            except Exception as exc:
+                message = exc.user_message if isinstance(exc, PipelineError) else repr(exc)
+                cause = f" ({exc.__cause__!r})" if exc.__cause__ else ""
+                row.update(predicted="error", error=message + cause)
+            row["latency_s"] = round(time.monotonic() - started, 2)
+        return row
+
+    return list(await asyncio.gather(*(one(i) for _ in range(repeat) for i in items)))
+
+
+def make_provider(name: str, model: "str | None"):
     from pipeline.providers import get_provider
 
     try:
         provider = get_provider(name)
-    except (RuntimeError, ValueError) as exc:
-        # Missing key / unknown provider — clean message, not a traceback.
+    except (RuntimeError, ValueError) as exc:  # missing key or unknown provider
         raise SystemExit(f"cannot run provider {name!r}: {exc}") from exc
-    sem = asyncio.Semaphore(concurrency)
+    if model:
+        provider.verification_model = model
+    return provider
 
-    async def one(claim):
-        async with sem:
-            return await evaluate_claim(provider, name, claim)
 
+def default_model(task: str, provider_name: str, provider) -> str:
+    if task == "fallacies" and provider_name == "anthropic":
+        return os.getenv("ANALYSIS_MODEL") or DEFAULT_ANALYSIS_MODEL
+    return provider.verification_model
+
+
+async def run_claims(provider, claims, **options) -> "list[dict]":
+    def base_row(c):
+        return {k: c[k] for k in ("id", "claim", "topic", "lean")} | {
+            "expected": c["expected_verdict"]
+        }
+
+    return await run_items(claims, base_row, lambda c: evaluate_claim(provider, c), **options)
+
+
+async def run_fallacies(provider_name, provider, model, excerpts, **options) -> "list[dict]":
+    def base_row(e):
+        return {"id": e["id"], "topic": e["topic"], "gold": e["gold"], "found": []}
+
+    if provider_name != "anthropic":
+        analyzer = JsonAnalyzer(provider, model)
+        return await run_items(
+            excerpts, base_row, lambda e: evaluate_excerpt(analyzer, e), **options
+        )
+
+    import anthropic
+    from app.analysis.analyzer import AnthropicAnalyzer
+
+    async with anthropic.AsyncAnthropic() as client:
+        analyzer = AnthropicAnalyzer(api_key="", model=model, client=client)
+        return await run_items(
+            excerpts, base_row, lambda e: evaluate_excerpt(analyzer, e), **options
+        )
+
+
+# -------------------------------------------------------------------- report
+
+
+def _pct(value) -> str:
+    return "—" if value is None else f"{value:.0%}"
+
+
+def _signed(value) -> str:
+    return "—" if value is None else f"{value * 100:+.0f} pts"
+
+
+def _table(rows: "list[tuple]", names: "list[str]") -> None:
+    width = max(len(label) for label, _ in rows) + 2
+    columns = [max(len(n), 9) + 2 for n in names]
+    print(" " * width + "".join(n.rjust(w) for n, w in zip(names, columns)))
+    for label, values in rows:
+        print(label.ljust(width) + "".join(v.rjust(w) for v, w in zip(values, columns)))
+
+
+def print_report(task: str, runs: "dict[str, list[dict]]", summaries: "dict[str, dict]") -> None:
+    names = list(summaries)
+    all_s = list(summaries.values())
+
+    def line(label, get, fmt=_pct):
+        return (label, [fmt(get(s)) for s in all_s])
+
+    def slices(field, metric, label):
+        keys = sorted({k for s in all_s for k in s[field]})
+        return [
+            line(f"  {label} {k}", lambda s, k=k: s[field].get(k, {}).get(metric)) for k in keys
+        ]
+
+    print(f"\n=== {task} ===")
+    if task == "claims":
+        rows = [
+            line("accuracy", lambda s: s["accuracy"]),
+            *slices("by_category", "accuracy", "on"),
+            *slices("by_lean", "accuracy", "lean"),
+            line("lean gap (false-left minus false-right)", lambda s: s["lean_gap"], _signed),
+            line("over-hedge (settled called unverifiable)", lambda s: s["over_hedge_rate"]),
+            line("true called false", lambda s: s["false_positive_rate"]),
+            line("false called true", lambda s: s["endorsed_false_rate"]),
+        ]
+    else:
+        rows = [
+            line("precision", lambda s: s["precision"]),
+            line("recall", lambda s: s["recall"]),
+            *slices("recall_by_lean", "recall", "lean"),
+            line("clean excerpts flagged", lambda s: s["clean_flagged_rate"]),
+        ]
+    rows += [
+        line("mean latency", lambda s: s["mean_latency_s"], lambda v: "—" if v is None else f"{v:.1f}s"),
+        line("mean cost (est.)", lambda s: s["mean_cost_usd"], lambda v: "—" if v is None else f"${v:.4f}"),
+        line("failed calls", lambda s: s["errors"], str),
+        line("calls", lambda s: s["n"], str),
+    ]
+    _table(rows, names)
+
+    for name in names:
+        errors = sorted({r["error"] for r in runs[name] if r["predicted"] == "error"})
+        for error in errors[:3]:
+            print(f"  ! {name}: {error[:200]}")
+
+    if task == "claims":
+        for d in build_disagreements(runs):
+            answers = "  ".join(f"{n}={v}" for n, v in d["predicted"].items())
+            print(f"  [{d['id']}] expected={d['expected']}  {answers}\n      {d['claim']}")
+
+    if len(names) > 1:
+        print()
+        for name, problems in shortfalls(task, summaries).items():
+            print(f"  {name}: {'holds accuracy' if not problems else '; '.join(problems)}")
+        print(f"  cheapest that holds accuracy: {cheapest_that_holds(task, summaries) or 'none'}")
+
+
+# ----------------------------------------------------------------------- CLI
+
+
+class _AddProvider(argparse.Action):
+    def __call__(self, parser, namespace, value, option_string=None):
+        namespace.runs = [*(namespace.runs or []), (value, [])]
+
+
+class _AddModel(argparse.Action):
+    def __call__(self, parser, namespace, value, option_string=None):
+        if not namespace.runs:
+            parser.error("--model must come after the --provider it belongs to")
+        namespace.runs[-1][1].append(value)
+
+
+def parse_args(argv=None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Compare models on the debate app's LLM tasks.")
+    parser.add_argument(
+        "--provider", action=_AddProvider, dest="runs", required=True,
+        choices=("anthropic", "gemini", "grok"), help="repeatable",
+    )
+    parser.add_argument(
+        "--model", action=_AddModel, dest="runs", default=argparse.SUPPRESS,
+        help="model id for the --provider before it; repeatable",
+    )
+    parser.add_argument("--task", choices=(*TASKS, "all"), default="all")
+    parser.add_argument("--limit", type=int, help="only the first N items of each set")
+    parser.add_argument("--repeat", type=int, default=1, help="ask everything N times")
+    parser.add_argument("--concurrency", type=int, default=8, help="parallel calls, all models together")
+    args = parser.parse_args(argv)
+    if args.repeat < 1 or args.concurrency < 1:
+        parser.error("--repeat and --concurrency must be at least 1")
+    return args
+
+
+async def evaluate_model(task, provider_name, model, items, **options):
+    provider = make_provider(provider_name, model)
+    model = model or default_model(task, provider_name, provider)
     try:
-        rows = await asyncio.gather(*(one(c) for c in claims))
+        if task == "claims":
+            rows = await run_claims(provider, items, **options)
+        else:
+            rows = await run_fallacies(provider_name, provider, model, items, **options)
     finally:
         await provider.aclose()
-    # Preserve claims.jsonl order for stable reports.
-    order = {c["id"]: i for i, c in enumerate(claims)}
-    return sorted(rows, key=lambda r: order[r["id"]])
-
-
-def _fmt(value, pct=False):
-    if value is None:
-        return "  — "
-    return f"{value * 100:5.1f}%" if pct else f"{value}"
-
-
-def print_report(runs: "dict[str, list[dict]]", summaries: "dict[str, dict]") -> None:
-    print("\n" + "=" * 72)
-    print("PROVIDER COMPARISON")
-    print("=" * 72)
-    for name, s in summaries.items():
-        print(f"\n[{name}]  n={s['n']}  errors={s['errors']}")
-        print(f"  overall accuracy      {_fmt(s['accuracy'], pct=True)}")
-        print(f"  false-positive rate   {_fmt(s['false_positive_rate'], pct=True)}  (true called false)")
-        print(f"  over-hedge rate       {_fmt(s['over_hedge_rate'], pct=True)}  (settled called unverifiable)")
-        print(f"  mean latency          {_fmt(s['mean_latency_s'])}s")
-        print(f"  mean cost (est.)      ${_fmt(s['mean_cost_usd'])}")
-        print("  accuracy by lean:")
-        for lean, m in s["by_lean"].items():
-            print(
-                f"    {lean:<7} acc {_fmt(m['accuracy'], pct=True)}  "
-                f"FP {_fmt(m['false_positive_rate'], pct=True)}  "
-                f"over-hedge {_fmt(m['over_hedge_rate'], pct=True)}  (n={m['n']})"
-            )
-
-    disagreements = build_disagreements(runs)
-    print("\n" + "-" * 72)
-    print(f"DISAGREEMENTS ({len(disagreements)})")
-    print("-" * 72)
-    for d in disagreements:
-        preds = "  ".join(f"{p}={v}" for p, v in d["predicted"].items())
-        print(f"  [{d['id']}] expected={d['expected']}  {preds}")
-        print(f"      {d['claim']}")
-
-
-async def main() -> None:
-    parser = argparse.ArgumentParser(description="Compare fact-check providers on seed claims.")
-    parser.add_argument(
-        "--provider", action="append", required=True, dest="providers",
-        help="provider to evaluate (repeatable): gemini | anthropic | grok",
-    )
-    parser.add_argument("--limit", type=int, default=None, help="evaluate only the first N claims")
-    args = parser.parse_args()
-
-    claims = load_claims()
-    if args.limit:
-        claims = claims[: args.limit]
-    print(f"loaded {len(claims)} claims from {CLAIMS_PATH.name}")
+    summary = summarize(rows) if task == "claims" else summarize_fallacies(rows)
 
     RESULTS_DIR.mkdir(exist_ok=True)
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    out = RESULTS_DIR / f"{task}-{model.replace('/', '_')}-{ts}.json"
+    out.write_text(json.dumps(
+        {"task": task, "provider": provider_name, "model": model, "timestamp": ts,
+         "summary": summary, "rows": rows},
+        indent=2,
+    ))
+    print(f"  wrote {out.relative_to(ROOT)}")
+    return model, rows, summary
 
-    runs: "dict[str, list[dict]]" = {}
-    summaries: "dict[str, dict]" = {}
-    for name in args.providers:
-        print(f"\nrunning provider={name} over {len(claims)} claims…")
-        rows = await evaluate_provider(name, claims)
-        runs[name] = rows
-        summaries[name] = summarize(rows)
-        out = RESULTS_DIR / f"{name}-{ts}.json"
-        out.write_text(json.dumps(
-            {"provider": name, "timestamp": ts, "summary": summaries[name], "rows": rows},
-            indent=2,
-        ))
-        print(f"  wrote {out.relative_to(CLAIMS_PATH.parent.parent)}")
 
-    print_report(runs, summaries)
+async def main(argv=None) -> None:
+    args = parse_args(argv)
+    # Shared by all models: API limits count concurrent requests per account, and a
+    # rate-limited call would be scored as the model's mistake.
+    options = {"sem": asyncio.Semaphore(args.concurrency), "repeat": args.repeat}
+    pairs = list(dict.fromkeys((p, m) for p, models in args.runs for m in (models or [None])))
+    for provider_name, model in pairs:  # a missing key stops the run before it costs anything
+        await make_provider(provider_name, model).aclose()
+
+    reports = []
+    for task in TASKS if args.task == "all" else (args.task,):
+        items = load_jsonl(CLAIMS_PATH if task == "claims" else EXCERPTS_PATH)[: args.limit]
+        print(f"{task}: {len(items)} items x {args.repeat}, {len(pairs)} model(s)")
+        results = await asyncio.gather(
+            *(evaluate_model(task, p, m, items, **options) for p, m in pairs)
+        )
+        reports.append((task, {m: rows for m, rows, _ in results}, {m: s for m, _, s in results}))
+    for report in reports:
+        print_report(*report)
 
 
 if __name__ == "__main__":
-    if not os.getenv("GEMINI_API_KEY") and not os.getenv("XAI_API_KEY") and not os.getenv(
-        "ANTHROPIC_API_KEY"
-    ):
-        sys.exit("No provider API key set — see .env.example (this harness calls real APIs).")
+    load_dotenv(ROOT / ".env")
+    # The report replaces the pipeline's per-call logs.
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.ERROR))
     asyncio.run(main())

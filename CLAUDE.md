@@ -97,8 +97,9 @@ Checks against real services (the first two cost money or need keys):
 
 - `debate-agent/scripts/pipeline_demo.py` — real LLM calls on a mock transcript, prints
   verdicts and an estimated cost (about $0.20 per run on Claude)
-- `debate-agent/evals/run_eval.py --provider anthropic` — accuracy over 40 claims; run it
-  after changing a model or `pipeline/providers/prompts.py`
+- `debate-agent/evals/run_eval.py --provider anthropic [--model ID ...]` — accuracy on 40 claims and
+  30 fallacy excerpts (about $2 for Sonnet); run it after changing a model,
+  `pipeline/providers/prompts.py` or debate-api's `app/analysis/prompt.py`
 - `python -m scripts.two_client_demo` in debate-api — full match against a running server
 - `debate-agent/scripts/room_probe.py` — agent data channel against a running worker
 
