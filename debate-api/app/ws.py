@@ -11,6 +11,7 @@ import structlog
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
+from starlette.websockets import WebSocketState
 
 from app.auth import decode_token
 from app.livekit_rooms import build_room_metadata, create_match_room
@@ -412,7 +413,10 @@ async def ws_match(ws: WebSocket, token: str | None = Query(default=None)):
     except WebSocketDisconnect:
         logger.info("ws_disconnected")
     except Exception:
-        logger.exception("ws_error")
+        if ws.application_state is WebSocketState.DISCONNECTED:
+            logger.info("ws_disconnected", closed_by="server")  # replaced or dropped
+        else:
+            logger.exception("ws_error")
     finally:
         await manager.disconnect(user_id, ws, state.matchmaker)
         structlog.contextvars.unbind_contextvars("user_id")
