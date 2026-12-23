@@ -155,8 +155,7 @@ error.
 
 On match the popper inserts the `matches` row, mints two LiveKit tokens
 (identity = user id, name = stance, join grant for `match_<match_id>`, 2h
-TTL), and pushes `match_found` to both sockets through an **in-process**
-connection manager. Every match creation is logged with `match_id`, topic,
+TTL), and sends `match_found` to both users through Redis pub/sub. Every match creation is logged with `match_id`, topic,
 and mode.
 
 **Block exclusion** (see Moderation below) is enforced inside the same Lua
@@ -174,10 +173,20 @@ If the room already exists it's treated as success (warning logged), and any
 room-creation failure is logged but never blocks `match_found` — users can
 debate without an agent. See `app/livekit_rooms.py`.
 
-**Known scope limits (accepted for local dev):** `match_found` delivery is
-in-process, so both users' sockets must be on the same replica — the Redis
-side is replica-safe, delivery is not (a shared bus, e.g. Redis pub/sub,
-would fix this). Queue keys are computed inside the Lua scripts, which is
+### Delivery across replicas
+
+Each connected user has a channel, `ws:{user_id}`, that the replica holding their socket is
+subscribed to (`ConnectionManager` in `app/ws.py`, one Redis connection per replica). It
+carries `match_found`, the announcement that makes an older socket of the same user close
+(4000), and the close after a merge or account deletion (4401).
+
+- A popped peer whose channel has no subscriber is gone and is skipped.
+- Pub/sub keeps nothing. If a replica loses its Redis connection it subscribes again within
+  seconds, but a match made in between is lost to that user, as with a dropped socket.
+- `match_found` contains a LiveKit token, so whoever can read this Redis can join rooms.
+- Channels are not per Redis database: don't share one server between environments.
+
+**Known scope limit:** queue keys are computed inside the Lua scripts, which is
 incompatible with Redis Cluster hash slots.
 
 ## Database
@@ -215,9 +224,9 @@ and cross-topic non-matching, double-join rejection, disconnect/cancel queue
 removal, stale-entry cleanup, self-match guard, both fact-check-mode
 resolutions, LiveKit token validity, match ending, debate history (access, per-user
 removal, retention, moderation), and the analysis (quote validation, one run per match, daily
-cap; the model is faked).
+cap; the model is faked). `test_replicas.py` runs two app instances against one Redis.
 
-Lint: `ruff check .`
+Lint: `ruff check .` Types: `mypy`
 
 ## Docker
 

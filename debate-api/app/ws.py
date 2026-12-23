@@ -1,8 +1,12 @@
 import asyncio
 import contextlib
+import json
 import uuid
+from collections.abc import Coroutine
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
+import redis.asyncio as aioredis
 import structlog
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ValidationError
@@ -11,7 +15,7 @@ from sqlalchemy import select
 from app.auth import decode_token
 from app.livekit_rooms import build_room_metadata, create_match_room
 from app.livekit_tokens import mint_livekit_token
-from app.matchmaking import Matchmaker, opposite, resolve_fact_check_mode
+from app.matchmaking import Matchmaker, Stance, opposite, resolve_fact_check_mode
 from app.models import Match, Topic, User
 
 logger = structlog.get_logger(__name__)
@@ -19,6 +23,11 @@ logger = structlog.get_logger(__name__)
 router = APIRouter()
 
 REFRESH_INTERVAL_SECONDS = 60
+PING_INTERVAL_SECONDS = 15
+SUBSCRIBE_TIMEOUT_SECONDS = 10
+CHANNEL_PREFIX = "ws:"
+KEEPALIVE_CHANNEL = "ws-keepalive"
+REPLACED = "replaced by a new connection"
 
 
 class JoinMessage(BaseModel):
@@ -32,57 +41,87 @@ class CancelMessage(BaseModel):
     type: Literal["cancel"]
 
 
-class ConnectionManager:
-    """user_id -> websocket for in-process match_found delivery.
+@dataclass(eq=False)
+class _Connection:
+    ws: WebSocket
+    id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    announced: bool = False  # our own announcement has come back from Redis
 
-    One socket per user: a new connection replaces (and closes) the old one,
-    and clears any queue membership created by it. Cleanup on disconnect is a
-    no-op if the socket was already replaced, so a reconnect can't be wiped
-    out by the old connection's teardown.
+
+class ConnectionManager:
+    """Delivers messages to users' sockets, whichever replica holds them.
+
+    Every connected user has a Redis pub/sub channel, ws:{user_id}, that their
+    replica is subscribed to. Everything meant for a user goes through it, also
+    when the socket is local. All subscriptions share one Redis connection.
+
+    One socket per user, across replicas: a new connection is announced on the
+    channel, and whoever holds an older one closes it. Redis delivers a
+    channel's messages in one order, so of two simultaneous connections exactly
+    one survives: the one announced last.
     """
 
-    def __init__(self) -> None:
-        self._sockets: dict[str, WebSocket] = {}
+    def __init__(self, redis: aioredis.Redis) -> None:
+        self._redis = redis
+        self._pubsub = redis.pubsub()
+        self._reader: asyncio.Task | None = None
+        self._subscribe_lock = asyncio.Lock()
+        self._acks: dict[str, asyncio.Future] = {}
+        self._connections: dict[str, _Connection] = {}
         self._refresh_tasks: dict[str, asyncio.Task] = {}
+        self._tasks: set[asyncio.Task] = set()
 
-    def get(self, user_id: str) -> WebSocket | None:
-        return self._sockets.get(user_id)
+    async def aclose(self) -> None:
+        if self._tasks:  # sockets that just closed are still leaving the queue
+            await asyncio.wait(self._tasks, timeout=5)
+        tasks = [*self._tasks, *self._refresh_tasks.values()]
+        if self._reader is not None:
+            tasks.append(self._reader)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await self._pubsub.aclose()
 
     async def connect(self, user_id: str, ws: WebSocket, matchmaker: Matchmaker) -> None:
-        old = self._sockets.get(user_id)
-        self._sockets[user_id] = ws
+        old = self._connections.get(user_id)
+        conn = self._connections[user_id] = _Connection(ws)
+        self.cancel_refresh(user_id)
         if old is not None:
-            self.cancel_refresh(user_id)
-            await matchmaker.leave(user_id)
-            with contextlib.suppress(Exception):
-                await old.close(code=4000, reason="replaced by a new connection")
+            self._spawn(self._close_socket(old.ws, 4000, REPLACED))
+        await self._subscribe(user_id)
+        await self._publish(user_id, {"op": "announce", "connection": conn.id})
+        await matchmaker.leave(user_id)
 
     async def disconnect(self, user_id: str, ws: WebSocket, matchmaker: Matchmaker) -> None:
-        if self._sockets.get(user_id) is not ws:
+        """A no-op if the socket was replaced, so a reconnect can't be wiped
+        out by the old connection's teardown."""
+        conn = self._connections.get(user_id)
+        if conn is None or conn.ws is not ws:
             return
-        del self._sockets[user_id]
-        self.cancel_refresh(user_id)
-        await matchmaker.leave(user_id)
+        self._forget(user_id)
+        # A task of its own: the handler that calls this may be cancelled.
+        await asyncio.shield(self._spawn(self._leave(user_id, matchmaker)))
+
+    async def _leave(self, user_id: str, matchmaker: Matchmaker) -> None:
+        try:
+            # More than our own subscription: they reconnected to another
+            # replica, whose queue entry this would remove.
+            if await self._subscribers(user_id) <= 1 and user_id not in self._connections:
+                await matchmaker.leave(user_id)
+        finally:
+            await self._unsubscribe(user_id)
 
     async def drop(self, user_id: str, matchmaker: Matchmaker) -> None:
         """Take the user out of matchmaking: their id was merged away or deleted."""
-        ws = self._sockets.pop(user_id, None)
-        self.cancel_refresh(user_id)
+        await self._publish(user_id, {"op": "close", "code": 4401})
         await matchmaker.leave(user_id)
-        if ws is not None:
-            with contextlib.suppress(Exception):
-                await ws.close(code=4401)
+
+    async def is_connected(self, user_id: str) -> bool:
+        return await self._subscribers(user_id) > 0
 
     async def send(self, user_id: str, payload: dict[str, Any]) -> bool:
-        ws = self._sockets.get(user_id)
-        if ws is None:
-            return False
-        try:
-            await ws.send_json(payload)
-            return True
-        except Exception:
-            logger.warning("ws_send_failed", user_id=user_id, msg_type=payload.get("type"))
-            return False
+        """False if no replica holds a socket for the user."""
+        return await self._publish(user_id, {"op": "send", "payload": payload}) > 0
 
     def start_refresh(self, user_id: str, matchmaker: Matchmaker) -> None:
         self.cancel_refresh(user_id)
@@ -95,10 +134,117 @@ class ConnectionManager:
 
     @staticmethod
     async def _refresh_loop(user_id: str, matchmaker: Matchmaker) -> None:
+        """Ends by itself once the user is matched, on whichever replica."""
         while True:
             await asyncio.sleep(REFRESH_INTERVAL_SECONDS)
             if not await matchmaker.refresh(user_id):
                 return
+
+    # --- Redis ---
+
+    async def _publish(self, user_id: str, message: dict[str, Any]) -> int:
+        return await self._redis.publish(CHANNEL_PREFIX + user_id, json.dumps(message))
+
+    async def _subscribers(self, user_id: str) -> int:
+        [(_, count)] = await self._redis.pubsub_numsub(CHANNEL_PREFIX + user_id)
+        return count
+
+    async def _subscribe(self, user_id: str) -> None:
+        """Returns once Redis has confirmed, so that nothing sent later is missed."""
+        channel = CHANNEL_PREFIX + user_id
+        ack = self._acks.setdefault(channel, asyncio.get_running_loop().create_future())
+        async with self._subscribe_lock:
+            # The first one keeps the connection subscribed while nobody is here.
+            await self._pubsub.subscribe(KEEPALIVE_CHANNEL, channel)
+            if self._reader is None:
+                self._reader = asyncio.create_task(self._read())
+        await asyncio.wait_for(asyncio.shield(ack), SUBSCRIBE_TIMEOUT_SECONDS)
+
+    async def _unsubscribe(self, user_id: str) -> None:
+        async with self._subscribe_lock:
+            if user_id not in self._connections:  # or they are back already
+                await self._pubsub.unsubscribe(CHANNEL_PREFIX + user_id)
+
+    async def _read(self) -> None:
+        """Hand on messages for as long as the app runs. redis-py subscribes
+        again to every channel when it reconnects."""
+        pinged = False
+        while True:
+            try:
+                message = await self._pubsub.get_message(timeout=PING_INTERVAL_SECONDS)
+                if message is not None:
+                    pinged = False
+                    self._dispatch(message)
+                elif not pinged:
+                    pinged = True
+                    await self._pubsub.ping()
+                else:  # a connection that died silently would leave us deaf
+                    raise ConnectionError("no reply to ping")
+            except Exception as exc:
+                logger.error("pubsub_error", error=f"{type(exc).__name__}: {exc}")
+                pinged = False
+                with contextlib.suppress(Exception):
+                    if self._pubsub.connection is not None:
+                        await self._pubsub.connection.disconnect(nowait=True)
+                await asyncio.sleep(1)
+
+    def _dispatch(self, message: dict[str, Any]) -> None:
+        """Must not wait: one slow client would hold up everyone's messages."""
+        channel = message["channel"]
+        if message["type"] == "subscribe":
+            ack = self._acks.pop(channel, None)
+            if ack is not None and not ack.done():
+                ack.set_result(None)
+            # A reconnect also brings back channels we failed to leave.
+            if channel.startswith(CHANNEL_PREFIX):
+                user_id = channel.removeprefix(CHANNEL_PREFIX)
+                if user_id not in self._connections:
+                    self._spawn(self._unsubscribe(user_id))
+        if message["type"] != "message":
+            return
+        user_id = channel.removeprefix(CHANNEL_PREFIX)
+        conn = self._connections.get(user_id)
+        if conn is None:
+            return
+        data = json.loads(message["data"])
+        if data["op"] == "send":
+            self._spawn(self._send(user_id, conn.ws, data["payload"]))
+        elif data["op"] == "close":
+            self._evict(user_id, conn, data["code"])
+        elif data["op"] == "announce":
+            if data["connection"] == conn.id:
+                conn.announced = True
+            elif conn.announced:
+                self._evict(user_id, conn, 4000, REPLACED)
+
+    # --- local sockets ---
+
+    def _spawn(self, coro: Coroutine[Any, Any, None]) -> asyncio.Task:
+        task = asyncio.create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    def _forget(self, user_id: str) -> None:
+        del self._connections[user_id]
+        self.cancel_refresh(user_id)
+
+    def _evict(self, user_id: str, conn: _Connection, code: int, reason: str = "") -> None:
+        self._forget(user_id)
+        self._spawn(self._unsubscribe(user_id))
+        self._spawn(self._close_socket(conn.ws, code, reason))
+
+    @staticmethod
+    async def _close_socket(ws: WebSocket, code: int, reason: str) -> None:
+        with contextlib.suppress(Exception):
+            await ws.close(code=code, reason=reason)
+
+    @staticmethod
+    async def _send(user_id: str, ws: WebSocket, payload: dict[str, Any]) -> None:
+        try:
+            await ws.send_json(payload)
+        except Exception:
+            logger.warning("ws_send_failed", user_id=user_id, msg_type=payload.get("type"))
 
 
 async def _error(ws: WebSocket, message: str) -> None:
@@ -110,7 +256,7 @@ def _match_found_payload(
     match_id: uuid.UUID,
     topic: Topic,
     mode: str,
-    your_stance: str,
+    your_stance: Stance,
     token: str,
 ) -> dict[str, Any]:
     return {
@@ -162,13 +308,14 @@ async def _handle_join(ws: WebSocket, user_id: str, msg: JoinMessage) -> None:
             )
             return
 
-        peer_id = outcome.peer_id
-        if manager.get(peer_id) is None:
+        peer_id, peer_mode = outcome.peer_id, outcome.peer_mode
+        assert peer_id is not None and peer_mode is not None  # set when matched
+        if not await manager.is_connected(peer_id):
             # Peer left between enqueue and pop; its entry is consumed, try the next one.
             logger.info("skipping_gone_peer", peer_id=peer_id, topic_id=msg.topic_id)
             continue
 
-        mode = resolve_fact_check_mode(msg.fact_check_mode, outcome.peer_mode)
+        mode = resolve_fact_check_mode(msg.fact_check_mode, peer_mode)
         user_pro, user_con = (user_id, peer_id) if msg.stance == "pro" else (peer_id, user_id)
         async with state.sessionmaker() as session:
             match = Match(
@@ -198,7 +345,6 @@ async def _handle_join(ws: WebSocket, user_id: str, msg: JoinMessage) -> None:
             build_room_metadata(match.id, topic, mode, user_pro, user_con),
         )
 
-        manager.cancel_refresh(peer_id)
         peer_stance = opposite(msg.stance)
         for uid, stance in ((peer_id, peer_stance), (user_id, msg.stance)):
             token = mint_livekit_token(state.settings, identity=uid, name=stance,
@@ -240,10 +386,10 @@ async def ws_match(ws: WebSocket, token: str | None = Query(default=None)):
     user_id = str(user.id)
     state = ws.app.state
     manager: ConnectionManager = state.manager
-    await manager.connect(user_id, ws, state.matchmaker)
     structlog.contextvars.bind_contextvars(user_id=user_id)
-    logger.info("ws_connected")
     try:
+        await manager.connect(user_id, ws, state.matchmaker)
+        logger.info("ws_connected")
         while True:
             try:
                 raw = await ws.receive_json()

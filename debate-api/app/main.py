@@ -51,7 +51,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.sessionmaker = sessionmaker
         app.state.redis = redis
         app.state.matchmaker = Matchmaker(redis)
-        app.state.manager = ConnectionManager()
+        app.state.manager = ConnectionManager(redis)
         app.state.lkapi = lkapi
         app.state.identities = IdentityService(settings)
         app.state.analysis = (
@@ -72,6 +72,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if app.state.analysis is not None:
             await app.state.analysis.aclose()
         await app.state.identities.aclose()
+        await app.state.manager.aclose()
         await lkapi.aclose()
         await redis.aclose()
         await engine.dispose()
