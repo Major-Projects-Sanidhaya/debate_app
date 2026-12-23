@@ -80,7 +80,8 @@ Additive schema (migration `0002`): `reports`, `blocks`, `moderation_events`,
 
 Migration `0003` adds `transcript_segments` (primary key `(match_id, seq)`; read a debate
 with `ORDER BY seq`) and `fact_checks` (one row per published verdict, with
-`requested_by`, `mode`, `usage` and `estimated_cost_usd`). debate-agent writes both
+`requested_by`, `mode`, `usage` and `estimated_cost_usd`). `0004` adds `depth`, and
+`explanation` and `key_points` for nuance verdicts. debate-agent writes both
 through `app/routes/internal_matches.py`. Rows are kept until you delete them; the Redis
 transcript that moderation uses still expires after 24h.
 
@@ -147,8 +148,9 @@ reason, details, created_at, unique(reporter_id, match_id))` ·
 excerpt, created_at)` · `transcript_segments(match_id, seq, stance, text,
 start_ms, end_ms, created_at, pk(match_id, seq))` · `fact_checks(id, match_id,
 request_id, requested_by, mode, speaker_stance, claim, verdict, confidence,
-summary, sources, usage, estimated_cost_usd, created_at)` — migrations `0001`
-(core), `0002` (moderation) and `0003` (transcripts and verdicts).
+summary, sources, depth, explanation, key_points, usage, estimated_cost_usd,
+created_at)` — migrations `0001` (core), `0002` (moderation), `0003` (transcripts and
+verdicts) and `0004` (nuance).
 `python -m scripts.seed` inserts 10 contested topics, idempotently.
 
 ## Tests

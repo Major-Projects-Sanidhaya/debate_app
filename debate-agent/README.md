@@ -49,8 +49,8 @@ match (e.g. `python -m scripts.two_client_demo` in debate-api) and watch it join
 | Sources | model-reported search results | grounding metadata; model JSON fallback | API citations (X posts → `@handle` title); model JSON fallback |
 | Key | `ANTHROPIC_API_KEY` — [platform.claude.com](https://platform.claude.com) | `GEMINI_API_KEY` — free at [aistudio.google.com](https://aistudio.google.com/apikey) | `XAI_API_KEY` — [console.x.ai](https://console.x.ai) |
 
-The verification **system prompt is held constant across all three**
-(`pipeline/providers/prompts.py`) so the evals below compare models, not
+The verification **system prompts (quick and nuance) are held constant across all
+three** (`pipeline/providers/prompts.py`) so the evals below compare models, not
 prompts.
 
 - **Switching providers is one line in `.env`:** `LLM_PROVIDER=gemini` or
@@ -194,9 +194,12 @@ session.py  DebateSession ─────────────┘
    ├─ RollingTranscript (+ Redis mirror transcript:{match_id}, 24h TTL)
    ├─ rate limits: 10s per-user cooldown, 1 in-flight per room,
    │               auto mode: ≥20s per speaker, drop (never queue)
+   │               nuance: own slot, 30s cooldown, daily cap (nuance_limit.py)
    └─ pipeline/providers/       LLM_PROVIDER: anthropic (default) | gemini | grok
+        ├─ ../verification.py   what a quick or nuance check asks for: prompt, limits,
+        │                       validation, timeout and retry, for every provider
         ├─ base.py              interface: extract_claims / verify_claim /
-        │                       complete_json (generic strict-JSON + optional image —
+        │                       verify_claim_nuance / complete_json (generic strict-JSON + optional image —
         │                       the moderation screening will reuse this)
         ├─ gemini_provider.py   structured-output extraction; Search-grounded
         │                       verification (JSON-in-text + one re-ask: the API
@@ -204,7 +207,8 @@ session.py  DebateSession ─────────────┘
         ├─ anthropic_provider.py  strict-JSON prompts; web_search verification
         ├─ grok_provider.py     verification with live web + X search
         ├─ ../pricing.py        per-model prices -> estimated_cost_usd in the logs
-        └─ ../cache.py          claim_cache:{sha256(normalized)} — 72h, never "unverifiable"
+        └─ ../cache.py          claim_cache:{sha256(normalized)} — 72h, never "unverifiable";
+                                nuance under claim_cache:nuance:{match_id}:…
 
 moderation/  (fire-and-forget, never blocks the above)
    ├─ moderator.py       15s/speaker transcript debounce, video sample gate,
@@ -224,6 +228,15 @@ moderation/  (fire-and-forget, never blocks the above)
   *opponent's* last 30s. **Auto** (only when metadata says `auto`): each finalized
   segment considers that *speaker's* last 20s. Auto failures stay in logs — no error
   spam on the data channel.
+- **Nuance** (`"depth": "nuance"`): one claim, explained. It uses the verification model
+  with up to `NUANCE_MAX_SEARCHES` web searches (default 5; Grok reads twice that many
+  results, Gemini has no cap) and sees the last 90s of *both* speakers, labeled, up to the
+  moment the claim was first checked. The claim is the opponent's latest, or one from an
+  earlier verdict ("Go deeper"). Answers are cached per match, because they are written
+  against that debate.
+- **Nuance limits:** its own in-flight slot, so quick and auto checks keep running; a 30s
+  cooldown; `NUANCE_DAILY_LIMIT` answers per user per UTC day (default 10, counted in
+  Redis). If Redis can't be read, nuance is refused.
 - **Live transcript** publishing runs in its own task and the fact-check path on its
   own queue, so neither waits for the other. A restarted agent carries on the match's
   numbering and times from `transcript_start:{match_id}` in Redis.
@@ -236,7 +249,7 @@ moderation/  (fire-and-forget, never blocks the above)
   providers; Gemini adds `thought_tokens` when present) as JSON for cost tracking.
   `fact_check_complete` also carries `estimated_cost_usd` (see Cost notes).
 - Verification keeps the same envelope on every provider: 25s timeout, one retry,
-  then `fact_check_error`.
+  then `fact_check_error`. Nuance gets 60s in total, retry included.
 
 The [data-channel](../contracts/data-channel.md) and
 [room-metadata](../contracts/room-metadata.md) contracts are frozen: field names must
@@ -260,6 +273,9 @@ verification's `usage` and the per-model table in `pipeline/pricing.py`:
   ≈ **$0.04–0.10 per claim**
 - Up to 2 claims per check → roughly **$0.20 per on-demand request** at the high end
 
+- **Nuance** — one claim, 2 searches in practice (≤5): **$0.09** and 11–12s each over
+  three sample claims
+
 The `web_search_20260318` tool runs with `allowed_callers: ["direct"]`, which turns off
 dynamic filtering: for single claims it was about twice as slow and read more tokens.
 
@@ -268,7 +284,7 @@ quotas, not dollars. Watch for `gemini_quota` log events; grounded search reques
 flash also have their own free daily allotment.
 
 What keeps this bounded on any provider: the 10s per-user cooldown, one in-flight
-check per room, auto mode's 20s per-speaker gap with drop-don't-queue, and the 72h
+check per room, the nuance cooldown and daily cap, auto mode's 20s per-speaker gap with drop-don't-queue, and the 72h
 claim cache (repeated talking points across matches are free).
 
 ## Tests
@@ -277,14 +293,15 @@ claim cache (repeated talking points across matches are free).
 pytest
 ```
 
-185 tests, all external services mocked (no API keys needed). Covers:
+249 tests, all external services mocked (no API keys needed). Covers:
 normalization/hashing, cache roundtrip + never-cache-unverifiable, metadata
 parsing incl. fallback, the Anthropic strict-JSON re-ask-once-then-error flow,
 verification timeout/retry, model-404 no-substitution on all three providers,
 Gemini structured-output extraction, grounded sources (override, fallback,
 cap), the grounding-compatible re-ask, 429 quota retry/fail-fast, provider
 selection via `LLM_PROVIDER`, model-id env overrides, cost estimates, cooldown, single-flight, empty-window and
-non-participant errors, auto-mode per-speaker gating and inflight drops, and
+non-participant errors, nuance (depth default, claim validation, separate slots,
+cooldown, daily cap, cache separation, re-ask on every provider), auto-mode per-speaker gating and inflight drops, and
 the full on-demand flow through the real provider implementations over scripted
 fakes.
 

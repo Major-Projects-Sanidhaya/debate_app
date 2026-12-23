@@ -158,6 +158,27 @@ def test_fact_check_nullable_fields(client, migrated, match):
     assert stored == [(True, True, True)]
 
 
+def test_fact_check_nuance_fields(client, migrated, match):
+    nuance = fact_check(
+        claim="Deep", depth="nuance", explanation="Because.", key_points=["Right", "Missing"]
+    )
+    for body in (fact_check(claim="Plain"), nuance):  # the first has no depth, like an old agent
+        assert post(client, match["id"], "fact-checks", body).status_code == 204
+    stored = rows(
+        migrated,
+        "SELECT claim, depth, explanation, key_points FROM fact_checks ORDER BY claim",
+        {},
+    )
+    assert stored == [
+        ("Deep", "nuance", "Because.", ["Right", "Missing"]),
+        ("Plain", "quick", None, None),
+    ]
+
+
+def test_fact_check_unknown_depth_422(client, match):
+    assert post(client, match["id"], "fact-checks", fact_check(depth="deep")).status_code == 422
+
+
 def test_fact_check_from_non_participant_422(client, match):
     body = fact_check(requested_by=str(uuid.uuid4()))
     assert post(client, match["id"], "fact-checks", body).status_code == 422
@@ -171,6 +192,7 @@ def test_migration_downgrades_and_upgrades(migrated):
 
     cfg = Config(str(REPO_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(REPO_ROOT / "alembic"))
+    command.downgrade(cfg, "0003")
     command.downgrade(cfg, "0002")
     command.upgrade(cfg, "head")
     assert rows(migrated, "SELECT count(*) FROM transcript_segments", {}) == [(0,)]

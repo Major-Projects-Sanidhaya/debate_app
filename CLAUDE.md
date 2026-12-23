@@ -10,7 +10,7 @@ Five folders, one git repo. Trust the code over the READMEs.
   restate shapes. When a prompt does change one, update the contract file, the
   producer, every consumer and their tests in the same change.
 - Leave the matchmaking Lua (`debate-api/app/matchmaking.py`) and the session rules
-  (cooldown, single-flight and window constants in `debate-agent/session.py`) alone
+  (cooldowns, single-flight slots and window constants in `debate-agent/session.py`) alone
   unless asked.
 - A model id that 404s must surface as an error. Never substitute another model.
 - Never commit `.env`. Every service that needs one has a `.env.example`.

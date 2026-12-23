@@ -46,10 +46,13 @@ file server works too.
 4. Pick the **same topic** and **opposite stances**, click **Find Match** in
    both. Both land in the same room and see each other's feed.
 5. When the chip says **fact-checker: active** (needs debate-agent running),
-   speak a factual claim on one side, then press **Fact Check** on the *other*
+   speak a factual claim on one side, then press **Fact check** on the *other*
    side — it checks the opponent's last 30 seconds. A "checking…" notice
    appears, then a verdict card with sources. The box above the verdicts shows the
    live transcript of both speakers, with unfinished text dimmed.
+6. **Fact check with nuance** takes longer (up to a minute) and explains its verdict; open
+   **Full explanation** on the card. **Go deeper** on a quick card does the same for that
+   claim. A quick check works while a nuance check runs.
 
 ## Notes / troubleshooting
 
@@ -62,9 +65,10 @@ file server works too.
   since, run `make down && make up` there.
 - **No audio from the opponent**: browsers sometimes block autoplay — a
   "Click to enable audio" button appears; click it.
-- **Fact Check button never enables**: debate-agent isn't running (or can't
+- **Fact check buttons never enable**: debate-agent isn't running (or can't
   reach LiveKit). The debate itself works fine without it.
 - **"already in queue" errors**: you probably used two tabs in one profile
   (same device id). Use separate profiles/incognito.
 - The server enforces a 10s per-user fact-check cooldown and one in-flight
-  check per room; a quick second click just returns a polite error notice.
+  check per room; a quick second click just returns a polite error notice. Nuance checks
+  have their own: 30s, one per room, and 10 a day per user (`NUANCE_DAILY_LIMIT`).

@@ -17,6 +17,7 @@ interface SessionState {
   agentReady: boolean;
   requestInFlight: boolean;
   cooldownUntil: number | null; // epoch ms
+  nuanceCooldownUntil: number | null; // epoch ms
   verdicts: VerdictMessage[]; // newest first
   unseenVerdicts: number;
   setSelection: (selection: Selection) => void;
@@ -25,6 +26,7 @@ interface SessionState {
   setAgentReady: (ready: boolean) => void;
   setRequestInFlight: (inFlight: boolean) => void;
   setCooldownUntil: (until: number | null) => void;
+  setNuanceCooldownUntil: (until: number | null) => void;
   addVerdict: (verdict: VerdictMessage) => void;
   markVerdictsSeen: () => void;
 }
@@ -33,6 +35,7 @@ const FACT_CHECK_RESET = {
   agentReady: false,
   requestInFlight: false,
   cooldownUntil: null,
+  nuanceCooldownUntil: null,
   verdicts: [] as VerdictMessage[],
   unseenVerdicts: 0,
 };
@@ -48,6 +51,7 @@ export const useSessionStore = create<SessionState>((set) => ({
   setAgentReady: (agentReady) => set({ agentReady }),
   setRequestInFlight: (requestInFlight) => set({ requestInFlight }),
   setCooldownUntil: (cooldownUntil) => set({ cooldownUntil }),
+  setNuanceCooldownUntil: (nuanceCooldownUntil) => set({ nuanceCooldownUntil }),
   addVerdict: (verdict) =>
     set((s) => ({
       verdicts: [verdict, ...s.verdicts],

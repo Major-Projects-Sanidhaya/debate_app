@@ -60,7 +60,7 @@ def add_usage(a: dict, b: dict) -> dict:
 MAX_SOURCES = 3
 
 
-def validate_verdict_payload(data: dict) -> dict:
+def validate_verdict_payload(data: dict, *, max_sources: int = MAX_SOURCES) -> dict:
     """Contract validation for the verification JSON, shared by all providers.
     (Moved unchanged from the original Anthropic verification module.)"""
     from pipeline.models import CONFIDENCES, VERDICTS
@@ -76,7 +76,7 @@ def validate_verdict_payload(data: dict) -> dict:
     if not isinstance(raw_sources, list):
         raise ValueError('"sources" must be a list')
     sources = []
-    for entry in raw_sources[:MAX_SOURCES]:
+    for entry in raw_sources[:max_sources]:
         if (
             isinstance(entry, dict)
             and isinstance(entry.get("title"), str)
@@ -89,6 +89,35 @@ def validate_verdict_payload(data: dict) -> dict:
         "summary": summary.strip(),
         "sources": sources,
     }
+
+
+NUANCE_MAX_SOURCES = 6
+NUANCE_MAX_KEY_POINTS = 5
+NUANCE_MIN_KEY_POINTS = 2
+# Explanation and key points together. Far above what the prompt asks for; keeps a
+# runaway answer inside one LiveKit data packet (about 15 KiB).
+NUANCE_MAX_CHARS = 5000
+
+
+def validate_nuance_payload(data: dict) -> dict:
+    """The verdict fields plus the nuance ones. Sentence count is left to the
+    prompt: abbreviations make counting it here unreliable."""
+    out = validate_verdict_payload(data, max_sources=NUANCE_MAX_SOURCES)
+    explanation = data.get("explanation")
+    if not isinstance(explanation, str) or not explanation.strip():
+        raise ValueError("missing explanation")
+    raw_points = data.get("key_points")
+    if not isinstance(raw_points, list):
+        raise ValueError('"key_points" must be a list')
+    points = [p.strip() for p in raw_points if isinstance(p, str) and p.strip()]
+    if len(points) < NUANCE_MIN_KEY_POINTS:
+        raise ValueError(f'"key_points" needs at least {NUANCE_MIN_KEY_POINTS} entries')
+    points = points[:NUANCE_MAX_KEY_POINTS]
+    if len(explanation) + sum(map(len, points)) > NUANCE_MAX_CHARS:
+        raise ValueError("explanation and key points are too long")
+    out["explanation"] = explanation.strip()
+    out["key_points"] = points
+    return out
 
 
 def parse_json_object(text: str) -> dict:

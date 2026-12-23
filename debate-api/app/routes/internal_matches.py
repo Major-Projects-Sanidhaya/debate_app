@@ -69,6 +69,10 @@ class FactCheckIn(BaseModel):
     confidence: Literal["high", "medium", "low"]
     summary: str
     sources: list[SourceIn]
+    # Defaults keep an agent that predates nuance working.
+    depth: Literal["quick", "nuance"] = "quick"
+    explanation: str | None = None
+    key_points: list[str] | None = None
     usage: dict[str, Any] | None
     estimated_cost_usd: Annotated[Decimal, Field(ge=0, lt=10_000)] | None
     ts: PgInt

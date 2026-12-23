@@ -10,6 +10,7 @@ logger = structlog.get_logger(__name__)
 VERDICTS = ("true", "false", "misleading", "unverifiable")
 CONFIDENCES = ("high", "medium", "low")
 MODES = ("on_demand", "auto")
+DEPTHS = ("quick", "nuance")
 
 
 class PipelineError(Exception):
@@ -27,15 +28,22 @@ class Verdict:
     confidence: str  # high | medium | low
     summary: str
     sources: list = field(default_factory=list)  # [{"title": ..., "url": ...}]
+    depth: str = "quick"  # quick | nuance
+    explanation: "str | None" = None  # nuance only
+    key_points: list = field(default_factory=list)  # nuance only
 
     def core_dict(self) -> dict:
-        return {
+        core = {
             "claim": self.claim,
             "verdict": self.verdict,
             "confidence": self.confidence,
             "summary": self.summary,
             "sources": self.sources,
         }
+        if self.depth == "nuance":
+            core["explanation"] = self.explanation
+            core["key_points"] = self.key_points
+        return core
 
 
 @dataclass

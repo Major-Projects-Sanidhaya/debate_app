@@ -23,18 +23,22 @@ from pipeline.llm_json import (
     MAX_SOURCES,
     REASK_PROMPT,
     parse_json_object,
-    validate_verdict_payload,
 )
 from pipeline.models import PipelineError, Verdict
 from pipeline.providers.base import LLMProvider
-from pipeline.providers.prompts import VERIFICATION_SYSTEM
+from pipeline.verification import (
+    QUICK_TIMEOUT_SECONDS,
+    VerifyJob,
+    nuance_job,
+    quick_job,
+    run_with_retry,
+)
 
 logger = structlog.get_logger(__name__)
 
 DEFAULT_EXTRACTION_MODEL = "gemini-2.5-flash-lite"
 DEFAULT_VERIFICATION_MODEL = "gemini-2.5-flash"
 MAX_CLAIMS = 2
-VERIFY_TIMEOUT_SECONDS = 25.0
 QUOTA_RETRY_MAX_DELAY_SECONDS = 10.0
 QUOTA_BUSY_MESSAGE = "Fact-checker is busy — try again in a minute."
 
@@ -54,8 +58,8 @@ Rules:
   ("it", "they", "this law") using the debate topic and surrounding text.
 - Prefer the most consequential, most checkable claims in the window."""
 
-# VERIFICATION_SYSTEM is shared across providers (held constant for the evals) —
-# see pipeline/providers/prompts.py.
+# The verification prompts are shared across providers (held constant for the
+# evals) — see pipeline/providers/prompts.py.
 
 _EXTRACTION_SCHEMA = types.Schema(
     type=types.Type.OBJECT,
@@ -85,6 +89,18 @@ _VERDICT_SCHEMA = types.Schema(
         ),
     },
     required=["verdict", "confidence", "summary"],
+)
+
+_NUANCE_SCHEMA = types.Schema(
+    type=types.Type.OBJECT,
+    properties={
+        **_VERDICT_SCHEMA.properties,
+        "explanation": types.Schema(type=types.Type.STRING),
+        "key_points": types.Schema(
+            type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)
+        ),
+    },
+    required=["explanation", "key_points", *_VERDICT_SCHEMA.required],
 )
 
 
@@ -134,7 +150,7 @@ def _add_usage(a: dict, b: dict) -> dict:
     return merged
 
 
-def _grounding_sources(response) -> "list[dict]":
+def _grounding_sources(response, limit: int = MAX_SOURCES) -> "list[dict]":
     candidates = getattr(response, "candidates", None) or []
     if not candidates:
         return []
@@ -147,7 +163,7 @@ def _grounding_sources(response) -> "list[dict]":
         if not uri:
             continue
         sources.append({"title": getattr(web, "title", None) or uri, "url": uri})
-        if len(sources) == MAX_SOURCES:
+        if len(sources) == limit:
             break
     return sources
 
@@ -241,22 +257,22 @@ class GeminiProvider(LLMProvider):
 
     # ---------------------------------------------------------- verification
 
-    async def _verify_once(self, topic: str, claim: str) -> "tuple[Verdict, dict]":
-        user_prompt = f"Debate topic: {topic}\n\nClaim to verify: {claim}"
+    async def _verify_once(self, job: VerifyJob) -> "tuple[Verdict, dict]":
+        # Google Search grounding has no search cap, so job.max_searches can't apply.
         config = types.GenerateContentConfig(
-            system_instruction=VERIFICATION_SYSTEM,
+            system_instruction=job.system,
             tools=[types.Tool(google_search=types.GoogleSearch())],
         )
         grounded_response = await self._generate(
             model=self.verification_model,
-            contents=user_prompt,
+            contents=job.prompt,
             config=config,
             purpose="verification",
         )
         usage = _usage_dict(grounded_response)
         text = grounded_response.text or ""
         try:
-            data = validate_verdict_payload(parse_json_object(text))
+            data = job.validate(parse_json_object(text))
         except (json.JSONDecodeError, ValueError) as exc:
             logger.warning(
                 "llm_json_malformed", model=self.verification_model, error=str(exc), reasking=True
@@ -264,14 +280,14 @@ class GeminiProvider(LLMProvider):
             # One re-ask demanding valid JSON. No grounding tool this time, so
             # native JSON mode is allowed and enforces the schema.
             reask_contents = [
-                types.Content(role="user", parts=[types.Part(text=user_prompt)]),
+                types.Content(role="user", parts=[types.Part(text=job.prompt)]),
                 types.Content(role="model", parts=[types.Part(text=text or "(empty reply)")]),
                 types.Content(role="user", parts=[types.Part(text=REASK_PROMPT)]),
             ]
             reask_config = types.GenerateContentConfig(
-                system_instruction=VERIFICATION_SYSTEM,
+                system_instruction=job.system,
                 response_mime_type="application/json",
-                response_schema=_VERDICT_SCHEMA,
+                response_schema=_NUANCE_SCHEMA if job.depth == "nuance" else _VERDICT_SCHEMA,
             )
             reask_response = await self._generate(
                 model=self.verification_model,
@@ -281,7 +297,7 @@ class GeminiProvider(LLMProvider):
             )
             usage = _add_usage(usage, _usage_dict(reask_response))
             try:
-                data = validate_verdict_payload(parse_json_object(reask_response.text or ""))
+                data = job.validate(parse_json_object(reask_response.text or ""))
             except (json.JSONDecodeError, ValueError) as exc2:
                 logger.error(
                     "llm_json_malformed_after_reask",
@@ -292,37 +308,25 @@ class GeminiProvider(LLMProvider):
 
         # Grounding metadata (from the grounded first call) beats the model's
         # self-reported sources, which are a fallback only.
-        grounded_sources = _grounding_sources(grounded_response)
-        sources = grounded_sources if grounded_sources else data["sources"]
-        verdict = Verdict(
-            claim=claim,
-            verdict=data["verdict"],
-            confidence=data["confidence"],
-            summary=data["summary"],
-            sources=sources[:MAX_SOURCES],
+        grounded_sources = _grounding_sources(grounded_response, job.max_sources)
+        return job.verdict(data, grounded_sources or None), usage
+
+    async def _verify(self, job: VerifyJob) -> "tuple[Verdict, dict]":
+        # Quota errors arrive as PipelineError, so they surface immediately.
+        return await run_with_retry(
+            lambda: self._verify_once(job), job, retry_on=(genai_errors.APIError,)
         )
-        return verdict, usage
 
     async def verify_claim(
-        self, topic: str, claim: str, *, timeout: float = VERIFY_TIMEOUT_SECONDS
+        self, topic: str, claim: str, *, timeout: float = QUICK_TIMEOUT_SECONDS
     ) -> "tuple[Verdict, dict]":
-        """Same envelope as the Anthropic path: 25s timeout, one retry, then
-        PipelineError (quota errors surface immediately with their own message)."""
-        last_error: "Exception | None" = None
-        for attempt in (1, 2):
-            try:
-                return await asyncio.wait_for(self._verify_once(topic, claim), timeout=timeout)
-            except PipelineError:
-                raise
-            except asyncio.TimeoutError as exc:
-                logger.warning(
-                    "verification_attempt_failed", attempt=attempt, error="timeout"
-                )
-                last_error = exc
-            except genai_errors.APIError as exc:
-                logger.warning("verification_attempt_failed", attempt=attempt, error=repr(exc))
-                last_error = exc
-        raise PipelineError("The fact-check took too long. Try again in a moment.") from last_error
+        return await self._verify(quick_job(topic, claim, timeout=timeout))
+
+    async def verify_claim_nuance(
+        self, topic: str, claim: str, *, speaker_stance: str, context: str
+    ) -> "tuple[Verdict, dict]":
+        job = nuance_job(topic, claim, speaker_stance=speaker_stance, context=context)
+        return await self._verify(job)
 
     # -------------------------------------------------------------- generic
 

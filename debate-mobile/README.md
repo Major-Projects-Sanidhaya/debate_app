@@ -145,10 +145,14 @@ hidden participant `fc-agent` and talks JSON over the LiveKit data channel
   request is in flight; a tap sends a request, shows
   "Checking their last 30s…" on `fact_check_status`, and applies a visible
   10s cooldown after each verdict/error (the server enforces the same).
+- offers **Fact check with nuance** next to it, a slower check that explains its verdict.
+  It has its own state and a 30s cooldown, so both can run at once. **Go deeper** on a
+  quick verdict card asks for the same about that card's claim.
 - collects **verdict cards** in a bottom sheet (newest first): claim,
   color-coded verdict pill, confidence, summary, "Your claim"/"Their claim"
   attribution, an AUTO badge for auto-mode checks, and tappable sources
-  (opens in an in-app browser). The unseen count badges the sheet handle;
+  (opens in an in-app browser). Nuance cards carry a NUANCE badge and expand to the
+  explanation, key points and sources. The unseen count badges the sheet handle;
   the feed is in-memory and clears on Next/End.
 - shows `fact_check_error` messages as a non-blocking toast.
 

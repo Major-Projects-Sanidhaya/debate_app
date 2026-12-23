@@ -170,7 +170,7 @@ provider's key is unset.
 
 **Cost note.** The worker holds an STT stream open for the length of every
 debate, so Deepgram is the recurring cost driver, not the LLM calls (those are
-rate-limited by the cooldowns and the 72h claim cache).
+rate-limited by the cooldowns, the per-user `NUANCE_DAILY_LIMIT` and the 72h claim cache).
 
 ---
 

@@ -24,7 +24,7 @@ import {
 import { api } from '@/api/client';
 import { AGENT_IDENTITY } from '@/api/fact-check';
 import type { MatchFound, ReportReason } from '@/api/types';
-import { FactCheckButton, FactCheckChip, Toast, VerdictSheet } from '@/components/fact-check';
+import { FactCheckButtons, FactCheckChip, Toast, VerdictSheet } from '@/components/fact-check';
 import { ReportModal } from '@/components/report-modal';
 import { TranscriptPanel } from '@/components/transcript';
 import { Button, colors, Screen } from '@/components/ui';
@@ -198,7 +198,8 @@ function RoomInner({
     if (toastTimer.current) clearTimeout(toastTimer.current);
   }, []);
 
-  const { chipStatus, phase, requestFactCheck } = useFactCheck(showToast);
+  const { chipStatus, phase, requestFactCheck, nuancePhase, requestNuance } =
+    useFactCheck(showToast);
 
   // "Opponent left" only after they were actually here, not while connecting.
   const [opponentJoined, setOpponentJoined] = useState(false);
@@ -281,8 +282,19 @@ function RoomInner({
       <View style={styles.controls}>
         {/* Both sheets open at once would cover the video. */}
         <TranscriptPanel yourStance={match.your_stance} hidden={verdictsOpen} />
-        <VerdictSheet yourStance={match.your_stance} onOpenChange={setVerdictsOpen} />
-        <FactCheckButton status={chipStatus} phase={phase} onPress={requestFactCheck} />
+        <VerdictSheet
+          yourStance={match.your_stance}
+          canGoDeeper={chipStatus === 'active' && nuancePhase === 'idle'}
+          onGoDeeper={requestNuance}
+          onOpenChange={setVerdictsOpen}
+        />
+        <FactCheckButtons
+          status={chipStatus}
+          phase={phase}
+          onQuick={requestFactCheck}
+          nuancePhase={nuancePhase}
+          onNuance={() => requestNuance()}
+        />
         <View style={styles.toggleRow}>
           <Button
             label={isMicrophoneEnabled ? 'Mute mic' : 'Unmute mic'}
